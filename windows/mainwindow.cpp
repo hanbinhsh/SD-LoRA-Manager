@@ -2277,7 +2277,6 @@ void MainWindow::onScanLocalClicked() {
     } else {
         QMessageBox::information(this, AppText::tr("提示"), AppText::tr("请先设置并启用至少一个 LoRA 路径。"));
     }
-    executeSort();
 }
 
 // 点击列表项
@@ -2507,15 +2506,12 @@ void MainWindow::onLocalMetaSaved(const QString &filePath, const QString &jsonPa
     }
 
     preloadItemMetadata(item, jsonPath);
+    applyModelUserNoteData(item);
+    applyModelHighlightColor(item);
     refreshCollectionTreeView();
+    syncTreeSelection(filePath);
     refreshHomeFilterChips();
     refreshHomeGallery();
-    const QString civitaiName = item->data(ROLE_CIVITAI_NAME).toString();
-    if (optUseCivitaiName && !civitaiName.isEmpty()) {
-        item->setText(civitaiName);
-    } else {
-        item->setText(baseName);
-    }
 
     ui->statusbar->showMessage(AppText::tr("本地元数据已保存。"), 2000);
 }
@@ -2788,7 +2784,16 @@ void MainWindow::onApiMetadataReceived(QNetworkReply *reply)
 
     // 保存并更新UI
     saveLocalMetadata(modelDir, localBaseName, root);
-    if (targetItem) preloadItemMetadata(targetItem, QDir(modelDir).filePath(localBaseName + ".json"));
+    if (targetItem) {
+        preloadItemMetadata(targetItem, QDir(modelDir).filePath(localBaseName + ".json"));
+        applyModelUserNoteData(targetItem);
+        applyModelHighlightColor(targetItem);
+        refreshHomeFilterChips();
+        refreshHomeGallery();
+        refreshCollectionTreeView();
+        syncTreeSelection(filePath);
+        refreshPromptTemplateModelTriggerRows();
+    }
     if (!m_skipPreviewSync && m_forceResyncPreview && !meta.images.isEmpty()) {
         const QString coverPath = QFileInfo(QDir(modelDir).filePath(localBaseName + ".preview.png")).absoluteFilePath();
         const ImageInfo &cover = meta.images.first();
@@ -3324,6 +3329,7 @@ void MainWindow::updateBackgroundImage()
 
 void MainWindow::onSearchTextChanged(const QString &text)
 {
+    if (modelScanRunning) return;
     QString query = text.trimmed();
     QString targetBaseModel = ui->comboBaseModel->currentIndex() == 0 ? "All" : ui->comboBaseModel->currentText();
     QString targetModelType = ui->comboModelType->currentIndex() == 0 ? "All" : ui->comboModelType->currentText();
@@ -3471,9 +3477,18 @@ void MainWindow::clearHighlightColorForItems(const QList<QListWidgetItem*> &item
 
 void MainWindow::preloadItemMetadata(QListWidgetItem *item, const QString &jsonPath)
 {
+    if (!item) return;
     // 解析（纯 I/O）与写入列表项（UI）分离，扫描时可在工作线程复用 ModelScanner::parseModelListMetadata。
-    const ModelScanner::ModelListMetadata m = ModelScanner::parseModelListMetadata(item->data(ROLE_FILE_PATH).toString(), jsonPath);
+    const QString filePath = item->data(ROLE_FILE_PATH).toString();
+    const ModelScanner::ModelListMetadata m = ModelScanner::parseModelListMetadata(filePath, jsonPath);
     applyModelListMetadataToItem(item, m);
+
+    const QString baseName = item->data(ROLE_MODEL_NAME).toString();
+    const QString civitaiName = item->data(ROLE_CIVITAI_NAME).toString();
+    const QString displayText = (optUseCivitaiName && !civitaiName.isEmpty()) ? civitaiName : baseName;
+    if (!displayText.isEmpty()) {
+        item->setText(displayText);
+    }
 
     ModelPreviewState state = m.previewState;
     const QString previewPath = item->data(ROLE_PREVIEW_PATH).toString();
@@ -3489,6 +3504,27 @@ void MainWindow::preloadItemMetadata(QListWidgetItem *item, const QString &jsonP
                           ? smallNoPreviewIcon
                           : smallPlaceholderIcon);
     }
+
+    // 同步名称与关键元数据到侧边栏收藏树节点，避免同步后仍显示旧本地文件名
+    if (!filePath.isEmpty()) {
+        const QList<QTreeWidgetItem *> treeNodes = collectionTreeItemsByPath.values(filePath);
+        for (QTreeWidgetItem *node : treeNodes) {
+            if (!node) continue;
+            if (!displayText.isEmpty()) node->setText(0, displayText);
+            node->setData(0, ROLE_CIVITAI_NAME, item->data(ROLE_CIVITAI_NAME));
+            node->setData(0, ROLE_LOCAL_EDITED, item->data(ROLE_LOCAL_EDITED));
+            node->setData(0, ROLE_CIVITAI_MODEL_ID, item->data(ROLE_CIVITAI_MODEL_ID));
+            node->setData(0, ROLE_CIVITAI_VERSION_ID, item->data(ROLE_CIVITAI_VERSION_ID));
+            node->setData(0, ROLE_CIVITAI_SHA256, item->data(ROLE_CIVITAI_SHA256));
+            node->setData(0, ROLE_MODEL_CREATOR, item->data(ROLE_MODEL_CREATOR));
+            node->setData(0, ROLE_MODEL_TAGS, item->data(ROLE_MODEL_TAGS));
+            node->setData(0, ROLE_MODEL_TYPE, item->data(ROLE_MODEL_TYPE));
+            node->setData(0, ROLE_MODEL_TRAINED_WORDS, item->data(ROLE_MODEL_TRAINED_WORDS));
+            applyModelUserNoteData(node);
+            applyModelHighlightColor(node);
+        }
+    }
+
     syncModelPreviewStateToViews(item);
 }
 
@@ -3829,6 +3865,7 @@ void MainWindow::initServices()
     connect(metadataSyncService, &MetadataSyncService::jobFailed,
             this, &MainWindow::handleMetadataSyncJobFailed);
     connect(metadataSyncService, &MetadataSyncService::batchCompleted, this, [this](int) {
+        refreshHomeFilterChips();
         refreshHomeGallery();
         refreshCollectionTreeView();
         startMetadataScan();
@@ -5060,8 +5097,10 @@ bool MainWindow::saveMetadataFromModelRoot(const MetadataSyncJob &job,
     }
     clearModelSyncFailure(job.snapshot.filePath);
     if (!batchRunning) {
+        bool isCurrentSelected = false;
         if (QListWidgetItem *current = ui->modelList->currentItem()) {
             if (current && QFileInfo(current->data(ROLE_FILE_PATH).toString()).absoluteFilePath() == job.snapshot.filePath) {
+                isCurrentSelected = true;
                 ModelMeta meta;
                 meta.filePath = job.snapshot.filePath;
                 if (ModelMetadata::readLocalJson(job.snapshot.modelDir, job.snapshot.baseName, meta)) {
@@ -5070,8 +5109,12 @@ bool MainWindow::saveMetadataFromModelRoot(const MetadataSyncJob &job,
                 }
             }
         }
+        refreshHomeFilterChips();
         refreshHomeGallery();
         refreshCollectionTreeView();
+        if (isCurrentSelected) {
+            syncTreeSelection(job.snapshot.filePath);
+        }
     }
     return true;
 }
@@ -5916,6 +5959,7 @@ void MainWindow::onCollectionTreeContextMenu(const QPoint &pos)
 
 void MainWindow::refreshCollectionTreeView()
 {
+    if (modelScanRunning) return;
     CollectionTreeBuildInput in;
     in.tree = ui->collectionTree;
     in.modelList = ui->modelList;
