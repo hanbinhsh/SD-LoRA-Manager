@@ -113,6 +113,9 @@ HomeGalleryPage::HomeGalleryPage(QWidget *parent)
         scheduleVisibleThumbLoad();
     });
     ui->homeGalleryList->viewport()->installEventFilter(this);
+    if (ui->scrollHomeFilterSummary && ui->scrollHomeFilterSummary->viewport()) {
+        ui->scrollHomeFilterSummary->viewport()->installEventFilter(this);
+    }
 
     connect(ui->homeGalleryList, &QListWidget::itemClicked, this, &HomeGalleryPage::onGalleryItemClicked);
     connect(ui->homeGalleryList, &QListWidget::customContextMenuRequested,
@@ -366,12 +369,14 @@ void HomeGalleryPage::refreshFilterChips(const QList<HomeFilterTagInfo> &availab
     clearLayoutWidgets(ui->layoutHomeFilterChips);
 
     // 1. 第一行：已选作者 / Tag 摘要区
+    const bool hasActiveFilters = !m_authorFilter.isEmpty() || !m_tagFilters.isEmpty();
     ui->scrollHomeFilterSummary->setWidgetResizable(false);
     ui->scrollHomeFilterSummary->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     ui->scrollHomeFilterSummary->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    ui->scrollHomeFilterSummary->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    ui->scrollHomeFilterSummary->setHorizontalScrollBarPolicy(
+        hasActiveFilters ? Qt::ScrollBarAsNeeded : Qt::ScrollBarAlwaysOff);
     ui->scrollHomeFilterSummary->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    ui->scrollHomeFilterSummary->setMinimumWidth(320);
+    ui->scrollHomeFilterSummary->setMinimumWidth(0);
     ui->scrollHomeFilterSummary->setFixedHeight(kSummaryAreaHeight);
 
     ui->homeFilterSummaryContents->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
@@ -478,7 +483,8 @@ void HomeGalleryPage::refreshFilterChips(const QList<HomeFilterTagInfo> &availab
     }
 
     const int summaryViewportWidth = qMax(1, ui->scrollHomeFilterSummary->viewport()->width());
-    const int finalSummaryWidth = qMax(summaryContentWidth + 2, summaryViewportWidth);
+    // 按实际内容宽度设置，不把宽度撑大到当前视口宽度，避免拉窄窗口时出现无意义的横向滚动条
+    const int finalSummaryWidth = qMax(1, summaryContentWidth + 2);
 
     ui->homeFilterSummaryContents->setFixedSize(finalSummaryWidth, kSummaryChipHeight);
     ui->homeFilterSummaryContents->updateGeometry();
@@ -488,6 +494,9 @@ void HomeGalleryPage::refreshFilterChips(const QList<HomeFilterTagInfo> &availab
 
     ui->scrollHomeFilterSummary->horizontalScrollBar()->setSingleStep(40);
     ui->scrollHomeFilterSummary->horizontalScrollBar()->setPageStep(summaryViewportWidth);
+    if (!hasActiveFilters) {
+        ui->scrollHomeFilterSummary->horizontalScrollBar()->setValue(0);
+    }
 
     // 2. 展开 / 收起按钮和输入区
     ui->btnHomeFilterToggle->setChecked(m_filterExpanded);
@@ -903,6 +912,10 @@ bool HomeGalleryPage::eventFilter(QObject *watched, QEvent *event)
     if (ui->homeGalleryList && watched == ui->homeGalleryList->viewport() &&
         (event->type() == QEvent::Resize || event->type() == QEvent::Show)) {
         scheduleVisibleThumbLoad();
+    } else if (ui->scrollHomeFilterSummary && watched == ui->scrollHomeFilterSummary->viewport()
+               && event->type() == QEvent::Resize) {
+        ui->scrollHomeFilterSummary->horizontalScrollBar()->setPageStep(
+            qMax(1, ui->scrollHomeFilterSummary->viewport()->width()));
     }
     return QWidget::eventFilter(watched, event);
 }
