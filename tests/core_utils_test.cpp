@@ -956,8 +956,19 @@ void testInspection(const QTemporaryDir &dir)
           && legacyCfgOut.paths.translationCsvPaths.isEmpty(),
           "AppConfigStore does not read legacy single-path keys");
 
+    check(AppConfigStore::updateJsonFile(cfgPath, [](QJsonObject &root) {
+              root["tool_extra_key"] = QStringLiteral("preserved_ok");
+          }),
+          "AppConfigStore::updateJsonFile merges partial keys atomically");
+    const AppConfigData mergedOut = AppConfigStore::load(cfgPath);
+    check(mergedOut.rawRoot.value("custom_keep").toInt() == 77
+          && mergedOut.rawRoot.value("tool_extra_key").toString() == "preserved_ok",
+          "AppConfigStore::updateJsonFile preserves existing keys while writing updates");
+
     writeFile(cfgPath, "{broken_json");
     check(!AppConfigStore::save(cfgPath, cfgIn), "AppConfigStore refuses to overwrite malformed JSON");
+    check(!AppConfigStore::updateJsonFile(cfgPath, [](QJsonObject &root) { root["k"] = 1; }),
+          "AppConfigStore::updateJsonFile refuses to overwrite malformed JSON");
 }
 
 void setFileMtime(const QString &path, const QDateTime &dt)

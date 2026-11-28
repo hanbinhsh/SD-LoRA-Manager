@@ -1,3 +1,4 @@
+#include "utils/appconfigstore.h"
 #include "utils/applanguage.h"
 #include "prompttemplatelibrarywidget.h"
 #include "tableviewstylehelper.h"
@@ -2753,21 +2754,13 @@ void PromptTemplateLibraryWidget::loadAutocompleteSettings()
 
 void PromptTemplateLibraryWidget::saveAutocompleteSettings() const
 {
-    QFile file(autocompleteSettingsPath());
-    QJsonObject root;
-    if (file.open(QIODevice::ReadOnly)) {
-        root = QJsonDocument::fromJson(file.readAll()).object();
-        file.close();
-    }
-    root["prompt_autocomplete_limit"] = m_autocompleteLimit;
-    root["model_trigger_add_lora_tag"] = m_addLoraTagWithTrigger;
-    for (const AutocompleteToggle &toggle : m_autocompleteToggles) {
-        root[toggle.key] = m_autocompleteEnabledByEdit.value(toggle.edit, true);
-    }
-    if (file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-        file.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
-        file.close();
-    }
+    AppConfigStore::updateJsonFile(autocompleteSettingsPath(), [this](QJsonObject &root) {
+        root["prompt_autocomplete_limit"] = m_autocompleteLimit;
+        root["model_trigger_add_lora_tag"] = m_addLoraTagWithTrigger;
+        for (const AutocompleteToggle &toggle : m_autocompleteToggles) {
+            root[toggle.key] = m_autocompleteEnabledByEdit.value(toggle.edit, true);
+        }
+    });
 }
 
 QMap<QString, int> PromptTemplateLibraryWidget::tagCountsFromPrompt(const QString &prompt) const

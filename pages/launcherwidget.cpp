@@ -1,3 +1,4 @@
+#include "utils/appconfigstore.h"
 #include "utils/applanguage.h"
 #include "launcherwidget.h"
 #include "ui_launcherwidget.h"
@@ -596,23 +597,15 @@ void LauncherWidget::loadSettings()
 
 void LauncherWidget::saveSettings() const
 {
-    QFile file(settingsPath());
-    QJsonObject root;
-    if (file.open(QIODevice::ReadOnly)) {
-        root = QJsonDocument::fromJson(file.readAll()).object();
-        file.close();
-    }
-    auto store = [&root](const TargetPanel &p) {
-        root[p.keyPrefix + "script"] = p.editScript->text();
-        root[p.keyPrefix + "args"] = p.editArgs->text();
-        root[p.keyPrefix + "workdir"] = p.editWorkdir->text();
-        root[p.keyPrefix + "url"] = p.editUrl->text();
-        root[p.keyPrefix + "env"] = p.editEnv->toPlainText();
-    };
-    store(m_a1111);
-    store(m_comfy);
-    if (file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-        file.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
-        file.close();
-    }
+    AppConfigStore::updateJsonFile(settingsPath(), [this](QJsonObject &root) {
+        auto store = [&root](const TargetPanel &p) {
+            root[p.keyPrefix + "script"] = p.editScript->text();
+            root[p.keyPrefix + "args"] = p.editArgs->text();
+            root[p.keyPrefix + "workdir"] = p.editWorkdir->text();
+            root[p.keyPrefix + "url"] = p.editUrl->text();
+            root[p.keyPrefix + "env"] = p.editEnv->toPlainText();
+        };
+        store(m_a1111);
+        store(m_comfy);
+    });
 }

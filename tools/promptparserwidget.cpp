@@ -1,3 +1,4 @@
+#include "utils/appconfigstore.h"
 #include "utils/applanguage.h"
 #include "promptparserwidget.h"
 #include "ui_promptparserwidget.h"
@@ -1132,34 +1133,22 @@ void PromptParserWidget::loadWd14Settings()
 
 void PromptParserWidget::saveWd14Settings() const
 {
-    const QString configDir = qApp->applicationDirPath() + "/config";
-    QDir().mkpath(configDir);
-
-    QJsonObject root;
-    QFile readFile(settingsPath());
-    if (readFile.open(QIODevice::ReadOnly)) {
-        root = QJsonDocument::fromJson(readFile.readAll()).object();
-    }
-
-    root["wd14_model_dir"] = ui->editWd14ModelPath->text().trimmed();
-    root["wd14_python_path"] = ui->editWd14PythonPath->text().trimmed();
-    root["wd14_script_path"] = ui->editWd14ScriptPath->text().trimmed();
-    root["wd14_threshold"] = ui->spinWd14Threshold->value();
-    root["wd14_additional_tags"] = ui->editWd14AdditionalTags->text().trimmed();
-    root["wd14_exclude_tags"] = ui->editWd14ExcludeTags->text().trimmed();
-    root["wd14_default_exclude"] = ui->editWd14DefaultExclude->text().trimmed();
-    root["wd14_sort_alpha"] = ui->chkWd14SortAlphabetically->isChecked();
-    root["wd14_include_confidence"] = ui->chkWd14IncludeConfidence->isChecked();
-    root["wd14_replace_underscore"] = ui->chkWd14ReplaceUnderscore->isChecked();
-    root["wd14_escape_brackets"] = ui->chkWd14EscapeBrackets->isChecked();
-    root["wd14_active_preset"] = ui->comboWd14Preset->currentText().trimmed().isEmpty()
-        ? "default.json"
-        : ui->comboWd14Preset->currentText().trimmed();
-
-    QFile file(settingsPath());
-    if (file.open(QIODevice::WriteOnly)) {
-        file.write(QJsonDocument(root).toJson());
-    }
+    AppConfigStore::updateJsonFile(settingsPath(), [this](QJsonObject &root) {
+        root["wd14_model_dir"] = ui->editWd14ModelPath->text().trimmed();
+        root["wd14_python_path"] = ui->editWd14PythonPath->text().trimmed();
+        root["wd14_script_path"] = ui->editWd14ScriptPath->text().trimmed();
+        root["wd14_threshold"] = ui->spinWd14Threshold->value();
+        root["wd14_additional_tags"] = ui->editWd14AdditionalTags->text().trimmed();
+        root["wd14_exclude_tags"] = ui->editWd14ExcludeTags->text().trimmed();
+        root["wd14_default_exclude"] = ui->editWd14DefaultExclude->text().trimmed();
+        root["wd14_sort_alpha"] = ui->chkWd14SortAlphabetically->isChecked();
+        root["wd14_include_confidence"] = ui->chkWd14IncludeConfidence->isChecked();
+        root["wd14_replace_underscore"] = ui->chkWd14ReplaceUnderscore->isChecked();
+        root["wd14_escape_brackets"] = ui->chkWd14EscapeBrackets->isChecked();
+        root["wd14_active_preset"] = ui->comboWd14Preset->currentText().trimmed().isEmpty()
+            ? "default.json"
+            : ui->comboWd14Preset->currentText().trimmed();
+    });
 }
 
 QString PromptParserWidget::wd14PresetDirectory() const
@@ -1260,12 +1249,12 @@ void PromptParserWidget::saveWd14Preset()
     preset["escape_brackets"] = ui->chkWd14EscapeBrackets->isChecked();
 
     QDir().mkpath(wd14PresetDirectory());
-    QFile file(QDir(wd14PresetDirectory()).filePath(presetName));
-    if (!file.open(QIODevice::WriteOnly)) {
+    QSaveFile file(QDir(wd14PresetDirectory()).filePath(presetName));
+    const QByteArray payload = QJsonDocument(preset).toJson(QJsonDocument::Indented);
+    if (!file.open(QIODevice::WriteOnly) || file.write(payload) != payload.size() || !file.commit()) {
         ui->lblWd14Status->setText(AppText::tr("预设保存失败。"));
         return;
     }
-    file.write(QJsonDocument(preset).toJson());
     if (ui->comboWd14Preset->findText(presetName) < 0) {
         ui->comboWd14Preset->addItem(presetName);
     }

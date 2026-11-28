@@ -1,3 +1,4 @@
+#include "utils/appconfigstore.h"
 #include "utils/applanguage.h"
 #include "llmpromptwidget.h"
 #include "ui_llmpromptwidget.h"
@@ -1565,45 +1566,36 @@ void LlmPromptWidget::loadSettings()
 
 void LlmPromptWidget::saveSettings() const
 {
-    QFile file(settingsPath());
-    QJsonObject root;
-    if (file.open(QIODevice::ReadOnly)) {
-        root = QJsonDocument::fromJson(file.readAll()).object();
-        file.close();
-    }
-
-    root["llm_backend"] = currentBackend() == LlmBackend::LmStudio ? "lmstudio" : "ollama";
-    root["llm_endpoint"] = ui->editEndpoint->text().trimmed();
-    root["llm_model"] = ui->comboModel->currentText().trimmed();
-    root["llm_temperature"] = ui->spinTemperature->value();
-    root["llm_candidate_limit"] = ui->spinCandidateLimit->value();
-    root["llm_preference_top_count"] = ui->spinPreferenceTopCount->value();
-    root["llm_preference_prompt_scope"] = ui->comboPreferencePromptScope->currentIndex();
-    root["llm_custom_options"] = ui->editCustomOptions->text().trimmed();
-    root["llm_enable_think"] = ui->chkEnableThink->isChecked();
-    root["llm_task_type"] = currentTaskKey();
-    root["llm_auto_context"] = ui->chkAutoContext->isChecked();
-    root["llm_use_preference"] = ui->chkUsePreference->isChecked();
-    root["llm_use_trigger_words"] = ui->chkUseTriggerWords->isChecked();
-    root["llm_use_preview_prompts"] = ui->chkUsePreviewPrompts->isChecked();
-    root["llm_include_image_prompts_in_context"] = ui->chkIncludeImagePromptsInContext->isChecked();
-    root["llm_send_selected_images"] = ui->chkSendSelectedImages->isChecked();
-    root["llm_stop_model_after_generate"] = ui->chkStopModelAfterGenerate->isChecked();
-    root["llm_manual_trigger_words_enabled"] = ui->chkManualTriggerWords->isChecked();
-    root["llm_manual_lora_prompts_enabled"] = ui->chkManualLoraPrompts->isChecked();
-    root["llm_manual_trigger_words"] = ui->textManualTriggerWords->toPlainText();
-    root["llm_manual_lora_prompts"] = ui->textManualLoraPrompts->toPlainText();
-    root["llm_system_prompt"] = ui->textSystemPrompt->toPlainText();
-    const QStringList taskKeys = {kTaskCharacterReplace, kTaskOutfitReplace, kTaskPreferenceGenerate, kTaskImageAdjust};
-    for (const QString &taskKey : taskKeys) {
-        root["llm_prompt_template_" + taskKey] = m_taskPromptTemplates.value(taskKey, defaultPromptTemplate(taskKey));
-        root["llm_task_guidance_" + taskKey] = m_taskGuidances.value(taskKey, defaultTaskGuidance(taskKey));
-        root["llm_image_attachment_note_" + taskKey] = m_taskImageAttachmentNotes.value(taskKey, defaultImageAttachmentNote(taskKey));
-    }
-
-    if (file.open(QIODevice::WriteOnly)) {
-        file.write(QJsonDocument(root).toJson());
-    }
+    AppConfigStore::updateJsonFile(settingsPath(), [this](QJsonObject &root) {
+        root["llm_backend"] = currentBackend() == LlmBackend::LmStudio ? "lmstudio" : "ollama";
+        root["llm_endpoint"] = ui->editEndpoint->text().trimmed();
+        root["llm_model"] = ui->comboModel->currentText().trimmed();
+        root["llm_temperature"] = ui->spinTemperature->value();
+        root["llm_candidate_limit"] = ui->spinCandidateLimit->value();
+        root["llm_preference_top_count"] = ui->spinPreferenceTopCount->value();
+        root["llm_preference_prompt_scope"] = ui->comboPreferencePromptScope->currentIndex();
+        root["llm_custom_options"] = ui->editCustomOptions->text().trimmed();
+        root["llm_enable_think"] = ui->chkEnableThink->isChecked();
+        root["llm_task_type"] = currentTaskKey();
+        root["llm_auto_context"] = ui->chkAutoContext->isChecked();
+        root["llm_use_preference"] = ui->chkUsePreference->isChecked();
+        root["llm_use_trigger_words"] = ui->chkUseTriggerWords->isChecked();
+        root["llm_use_preview_prompts"] = ui->chkUsePreviewPrompts->isChecked();
+        root["llm_include_image_prompts_in_context"] = ui->chkIncludeImagePromptsInContext->isChecked();
+        root["llm_send_selected_images"] = ui->chkSendSelectedImages->isChecked();
+        root["llm_stop_model_after_generate"] = ui->chkStopModelAfterGenerate->isChecked();
+        root["llm_manual_trigger_words_enabled"] = ui->chkManualTriggerWords->isChecked();
+        root["llm_manual_lora_prompts_enabled"] = ui->chkManualLoraPrompts->isChecked();
+        root["llm_manual_trigger_words"] = ui->textManualTriggerWords->toPlainText();
+        root["llm_manual_lora_prompts"] = ui->textManualLoraPrompts->toPlainText();
+        root["llm_system_prompt"] = ui->textSystemPrompt->toPlainText();
+        const QStringList taskKeys = {kTaskCharacterReplace, kTaskOutfitReplace, kTaskPreferenceGenerate, kTaskImageAdjust};
+        for (const QString &taskKey : taskKeys) {
+            root["llm_prompt_template_" + taskKey] = m_taskPromptTemplates.value(taskKey, defaultPromptTemplate(taskKey));
+            root["llm_task_guidance_" + taskKey] = m_taskGuidances.value(taskKey, defaultTaskGuidance(taskKey));
+            root["llm_image_attachment_note_" + taskKey] = m_taskImageAttachmentNotes.value(taskKey, defaultImageAttachmentNote(taskKey));
+        }
+    });
 }
 
 void LlmPromptWidget::onNewChatClicked()

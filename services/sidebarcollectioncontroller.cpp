@@ -665,7 +665,15 @@ void syncTreeSelection(QTreeWidget *collectionTree, const QString &filePath)
         if (node->data(0, ROLE_FILE_PATH).toString() == filePath) {
             QTreeWidgetItem *parent = node->parent();
             while (parent) {
-                parent->setExpanded(true);
+                if (!parent->isExpanded()) {
+                    parent->setExpanded(true);
+                    if (parent->data(0, ROLE_IS_COLLECTION_NODE).toBool()) {
+                        const QString text = parent->text(0);
+                        if (text.startsWith(QStringLiteral(" + "))) {
+                            parent->setText(0, QStringLiteral(" - ") + text.mid(3));
+                        }
+                    }
+                }
                 parent = parent->parent();
             }
             collectionTree->setCurrentItem(node);

@@ -66,6 +66,7 @@ struct AppConfigSaveInput {
 
 namespace AppConfigStore {
 AppConfigData load(const QString &configPath);
+bool updateJsonFile(const QString &configPath, const std::function<void(QJsonObject &)> &mutator);
 bool save(const QString &configPath, const AppConfigSaveInput &input);
 }
 

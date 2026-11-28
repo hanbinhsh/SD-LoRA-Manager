@@ -370,6 +370,8 @@ if(BUILD_TAG_BROWSER_TESTS)
         tools/prompttemplatelibrarywidget.h
         tools/prompttemplatelibrarywidget.ui
         widgets/tagflowwidget.h
+        utils/appconfigstore.cpp
+        utils/pathutils.cpp
         utils/imagemetadataparser.cpp
         utils/tagutils.cpp
         utils/tagusage.cpp

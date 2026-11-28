@@ -146,15 +146,24 @@ AppConfigData load(const QString &configPath)
     return data;
 }
 
-bool save(const QString &configPath, const AppConfigSaveInput &input)
+bool updateJsonFile(const QString &configPath, const std::function<void(QJsonObject &)> &mutator)
 {
-    QDir().mkpath(QFileInfo(configPath).absolutePath());
+    const QString parentDir = QFileInfo(configPath).absolutePath();
+    if (!parentDir.isEmpty()) {
+        QDir().mkpath(parentDir);
+    }
 
     QJsonObject root;
     QFile readFile(configPath);
-    if (readFile.open(QIODevice::ReadOnly)) {
+    if (readFile.exists()) {
+        if (!readFile.open(QIODevice::ReadOnly)) {
+            qWarning() << "Unable to read settings JSON before updating:" << configPath
+                       << readFile.errorString();
+            return false;
+        }
         QJsonParseError parseError;
         const QJsonDocument document = QJsonDocument::fromJson(readFile.readAll(), &parseError);
+        readFile.close();
         if (parseError.error == QJsonParseError::NoError && document.isObject()) {
             root = document.object();
         } else {
@@ -162,69 +171,77 @@ bool save(const QString &configPath, const AppConfigSaveInput &input)
                        << parseError.errorString();
             return false;
         }
-        readFile.close();
     }
 
-    root[QStringLiteral("lora_paths")] = toJsonArray(input.paths.loraPaths);
-    root[QStringLiteral("gallery_paths")] = toJsonArray(input.paths.galleryPaths);
-    root[QStringLiteral("translation_paths")] = toJsonArray(input.paths.translationCsvPaths);
-    root[QStringLiteral("lora_paths_disabled")] = toJsonArray(input.paths.disabledLoraPaths);
-    root[QStringLiteral("gallery_paths_disabled")] = toJsonArray(input.paths.disabledGalleryPaths);
-    root[QStringLiteral("translation_paths_disabled")] = toJsonArray(input.paths.disabledTranslationCsvPaths);
-    root[QStringLiteral("model_list_collapsed_folders")] = toJsonArray(input.paths.collapsedModelFolders);
-
-    if (input.writeSettings) {
-        input.writeSettings(root);
-    }
-
-    if (input.windowSize.isValid()) {
-        root[QStringLiteral("window_width")] = input.windowSize.width();
-        root[QStringLiteral("window_height")] = input.windowSize.height();
-    }
-
-    if (input.saveTreeState) {
-        QJsonObject treeState;
-        treeState[QStringLiteral("expanded_items")] = toJsonArray(input.treeState.expandedItems);
-        treeState[QStringLiteral("scroll_pos")] = input.treeState.scrollPos;
-        root[QStringLiteral("tree_state")] = treeState;
-    }
-
-    if (input.saveFilterSortState) {
-        const StartupFilterSortState &s = input.filterSortState;
-        QJsonObject fs;
-        fs[QStringLiteral("sort_index")] = s.sortIndex;
-        fs[QStringLiteral("base_model")] = s.filterBaseModel;
-        fs[QStringLiteral("model_type")] = s.filterModelType;
-        fs[QStringLiteral("search_text")] = s.searchText;
-        fs[QStringLiteral("sidebar_tab")] = s.sidebarTab;
-        fs[QStringLiteral("collection_filter")] = s.collectionFilter;
-        fs[QStringLiteral("home_author_filter")] = s.homeAuthorFilter;
-        fs[QStringLiteral("home_filter_expanded")] = s.homeFilterExpanded;
-        fs[QStringLiteral("home_tag_sort_by_count")] = s.homeFilterTagsSortByCount;
-        QJsonArray homeTagsArr;
-        for (const QString &t : s.homeTagFilters) {
-            if (!t.trimmed().isEmpty()) homeTagsArr.append(t.trimmed());
-        }
-        fs[QStringLiteral("home_tag_filters")] = homeTagsArr;
-        fs[QStringLiteral("user_tag_sort_mode")] = s.userTagSortMode;
-        fs[QStringLiteral("user_tag_lora_only")] = s.userTagLoraOnly;
-        fs[QStringLiteral("user_tag_include_negative")] = s.userTagIncludeNegative;
-        fs[QStringLiteral("gallery_prompt_sort_mode")] = s.galleryPromptSortMode;
-        fs[QStringLiteral("gallery_tag_view_active")] = s.galleryTagViewActive;
-        root[QStringLiteral("filter_sort_state")] = fs;
-    } else {
-        root.remove(QStringLiteral("filter_sort_state"));
+    if (mutator) {
+        mutator(root);
     }
 
     QSaveFile file(configPath);
-    const QByteArray payload = QJsonDocument(root).toJson();
+    const QByteArray payload = QJsonDocument(root).toJson(QJsonDocument::Indented);
     if (!file.open(QIODevice::WriteOnly)
         || file.write(payload) != payload.size()
         || !file.commit()) {
-        qWarning() << "Unable to save global settings atomically:" << file.errorString();
+        qWarning() << "Unable to save settings JSON atomically:" << configPath << file.errorString();
         return false;
     }
     return true;
+}
+
+bool save(const QString &configPath, const AppConfigSaveInput &input)
+{
+    return updateJsonFile(configPath, [&input](QJsonObject &root) {
+        root[QStringLiteral("lora_paths")] = toJsonArray(input.paths.loraPaths);
+        root[QStringLiteral("gallery_paths")] = toJsonArray(input.paths.galleryPaths);
+        root[QStringLiteral("translation_paths")] = toJsonArray(input.paths.translationCsvPaths);
+        root[QStringLiteral("lora_paths_disabled")] = toJsonArray(input.paths.disabledLoraPaths);
+        root[QStringLiteral("gallery_paths_disabled")] = toJsonArray(input.paths.disabledGalleryPaths);
+        root[QStringLiteral("translation_paths_disabled")] = toJsonArray(input.paths.disabledTranslationCsvPaths);
+        root[QStringLiteral("model_list_collapsed_folders")] = toJsonArray(input.paths.collapsedModelFolders);
+
+        if (input.writeSettings) {
+            input.writeSettings(root);
+        }
+
+        if (input.windowSize.isValid()) {
+            root[QStringLiteral("window_width")] = input.windowSize.width();
+            root[QStringLiteral("window_height")] = input.windowSize.height();
+        }
+
+        if (input.saveTreeState) {
+            QJsonObject treeState;
+            treeState[QStringLiteral("expanded_items")] = toJsonArray(input.treeState.expandedItems);
+            treeState[QStringLiteral("scroll_pos")] = input.treeState.scrollPos;
+            root[QStringLiteral("tree_state")] = treeState;
+        }
+
+        if (input.saveFilterSortState) {
+            const StartupFilterSortState &s = input.filterSortState;
+            QJsonObject fs;
+            fs[QStringLiteral("sort_index")] = s.sortIndex;
+            fs[QStringLiteral("base_model")] = s.filterBaseModel;
+            fs[QStringLiteral("model_type")] = s.filterModelType;
+            fs[QStringLiteral("search_text")] = s.searchText;
+            fs[QStringLiteral("sidebar_tab")] = s.sidebarTab;
+            fs[QStringLiteral("collection_filter")] = s.collectionFilter;
+            fs[QStringLiteral("home_author_filter")] = s.homeAuthorFilter;
+            fs[QStringLiteral("home_filter_expanded")] = s.homeFilterExpanded;
+            fs[QStringLiteral("home_tag_sort_by_count")] = s.homeFilterTagsSortByCount;
+            QJsonArray homeTagsArr;
+            for (const QString &t : s.homeTagFilters) {
+                if (!t.trimmed().isEmpty()) homeTagsArr.append(t.trimmed());
+            }
+            fs[QStringLiteral("home_tag_filters")] = homeTagsArr;
+            fs[QStringLiteral("user_tag_sort_mode")] = s.userTagSortMode;
+            fs[QStringLiteral("user_tag_lora_only")] = s.userTagLoraOnly;
+            fs[QStringLiteral("user_tag_include_negative")] = s.userTagIncludeNegative;
+            fs[QStringLiteral("gallery_prompt_sort_mode")] = s.galleryPromptSortMode;
+            fs[QStringLiteral("gallery_tag_view_active")] = s.galleryTagViewActive;
+            root[QStringLiteral("filter_sort_state")] = fs;
+        } else {
+            root.remove(QStringLiteral("filter_sort_state"));
+        }
+    });
 }
 
 } // namespace AppConfigStore

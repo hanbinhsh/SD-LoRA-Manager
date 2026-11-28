@@ -248,6 +248,7 @@ private:
     void clearHighlightColorForItems(const QList<QListWidgetItem*> &items);
     // 快速读取单个 JSON 的元数据用于列表显示
     void preloadItemMetadata(QListWidgetItem *item, const QString &jsonPath);
+    void ensureModelFilterChoicesContain(const QString &baseModel, const QString &modelType);
     void refreshModelUsageStatsAsync();
     void transitionToImage(const QString &path);
     void initServices();

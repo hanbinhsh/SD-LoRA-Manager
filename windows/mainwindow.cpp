@@ -2841,34 +2841,54 @@ void MainWindow::applyDownloadedPreviewToUi(const QString &localBaseName, const 
     bool needsDetailThumbnail = false;
 
     if (isCoverPreview) {
-        for (int i = 0; i < ui->modelList->count(); ++i) {
-            QListWidgetItem *item = ui->modelList->item(i);
-            const QString modelPath = item->data(ROLE_FILE_PATH).toString();
-            if (belongsToDownloadedModel(modelPath)) {
-                item->setData(ROLE_PREVIEW_PATH, savePath);
-                item->setData(ROLE_MODEL_PREVIEW_STATE, static_cast<int>(ModelPreviewState::RealPreview));
-                applyModelHighlightColor(item);
-                if (!modelPath.isEmpty()) sidebarModelPaths.insert(modelPath);
-            }
-        }
-
-        if (homeGalleryPage) {
-            homeGalleryPage->updateDownloadedCoverPreview(localBaseName, downloadedDirectory, savePath);
-        }
-
-        std::function<void(QTreeWidgetItem*)> updateTreeNode = [&](QTreeWidgetItem *node) {
-            if (!node) return;
-            const QString modelPath = node->data(0, ROLE_FILE_PATH).toString();
-            if (belongsToDownloadedModel(modelPath)) {
+        auto updateMatchedModelItem = [&](QListWidgetItem *item, const QString &modelPath) {
+            if (!item) return;
+            item->setData(ROLE_PREVIEW_PATH, savePath);
+            item->setData(ROLE_MODEL_PREVIEW_STATE, static_cast<int>(ModelPreviewState::RealPreview));
+            applyModelHighlightColor(item);
+            if (!modelPath.isEmpty()) sidebarModelPaths.insert(modelPath);
+        };
+        auto updateMatchedTreeNodes = [&](const QString &modelPath) {
+            const QList<QTreeWidgetItem *> nodes = collectionTreeItemsByPath.values(modelPath);
+            for (QTreeWidgetItem *node : nodes) {
+                if (!node) continue;
                 node->setData(0, ROLE_PREVIEW_PATH, savePath);
                 node->setData(0, ROLE_MODEL_PREVIEW_STATE, static_cast<int>(ModelPreviewState::RealPreview));
                 applyModelHighlightColor(node);
                 if (!modelPath.isEmpty()) sidebarModelPaths.insert(modelPath);
             }
-            for (int i = 0; i < node->childCount(); ++i) updateTreeNode(node->child(i));
         };
-        for (int i = 0; i < ui->collectionTree->topLevelItemCount(); ++i) {
-            updateTreeNode(ui->collectionTree->topLevelItem(i));
+
+        // 优先走 O(1) 哈希索引，避免批量下载预览图时对整个列表和收藏树反复 O(N) 扫描
+        bool matchedByIndex = false;
+        static const QStringList kModelExts = {
+            QStringLiteral(".safetensors"),
+            QStringLiteral(".ckpt"),
+            QStringLiteral(".pt")
+        };
+        const QDir coverDir(downloadedDirectory);
+        for (const QString &ext : kModelExts) {
+            const QString candidate = QFileInfo(coverDir.filePath(localBaseName + ext)).absoluteFilePath();
+            if (QListWidgetItem *item = modelItemByPath.value(candidate, nullptr)) {
+                matchedByIndex = true;
+                updateMatchedModelItem(item, candidate);
+                updateMatchedTreeNodes(candidate);
+            }
+        }
+
+        if (!matchedByIndex) {
+            for (int i = 0; i < ui->modelList->count(); ++i) {
+                QListWidgetItem *item = ui->modelList->item(i);
+                const QString modelPath = item->data(ROLE_FILE_PATH).toString();
+                if (belongsToDownloadedModel(modelPath)) {
+                    updateMatchedModelItem(item, modelPath);
+                    updateMatchedTreeNodes(modelPath);
+                }
+            }
+        }
+
+        if (homeGalleryPage) {
+            homeGalleryPage->updateDownloadedCoverPreview(localBaseName, downloadedDirectory, savePath);
         }
     }
 
@@ -3506,6 +3526,8 @@ void MainWindow::preloadItemMetadata(QListWidgetItem *item, const QString &jsonP
     }
 
     // 同步名称与关键元数据到侧边栏收藏树节点，避免同步后仍显示旧本地文件名
+    ensureModelFilterChoicesContain(m.filterBase, m.modelType);
+
     if (!filePath.isEmpty()) {
         const QList<QTreeWidgetItem *> treeNodes = collectionTreeItemsByPath.values(filePath);
         for (QTreeWidgetItem *node : treeNodes) {
@@ -3528,6 +3550,30 @@ void MainWindow::preloadItemMetadata(QListWidgetItem *item, const QString &jsonP
     syncModelPreviewStateToViews(item);
 }
 
+void MainWindow::ensureModelFilterChoicesContain(const QString &baseModel, const QString &modelType)
+{
+    bool changed = false;
+    const QString cleanBase = baseModel.trimmed();
+    if (!cleanBase.isEmpty() && ui && ui->comboBaseModel
+        && ui->comboBaseModel->findText(cleanBase, Qt::MatchFixedString) < 0) {
+        const QSignalBlocker blocker(ui->comboBaseModel);
+        ui->comboBaseModel->addItem(cleanBase);
+        changed = true;
+    }
+
+    const QString normalizedType = ModelFilter::normalizeModelType(modelType);
+    if (!normalizedType.isEmpty() && ui && ui->comboModelType
+        && ui->comboModelType->findText(normalizedType, Qt::MatchFixedString) < 0) {
+        const QSignalBlocker blocker(ui->comboModelType);
+        ui->comboModelType->addItem(normalizedType);
+        changed = true;
+    }
+
+    if (changed) {
+        updateSortFilterButtonText();
+    }
+}
+
 void MainWindow::syncModelPreviewStateToViews(QListWidgetItem *sourceItem)
 {
     if (!sourceItem) return;
@@ -3543,19 +3589,17 @@ void MainWindow::syncModelPreviewStateToViews(QListWidgetItem *sourceItem)
         homeGalleryPage->syncPreviewState(filePath, previewState);
     }
 
-    std::function<void(QTreeWidgetItem *)> updateTreeItem = [&](QTreeWidgetItem *node) {
-        if (!node) return;
-        if (QFileInfo(node->data(0, ROLE_FILE_PATH).toString()).absoluteFilePath() == filePath) {
-            node->setData(0, ROLE_MODEL_PREVIEW_STATE, state);
-            node->setData(0, ROLE_PREVIEW_PLACEHOLDER, true);
-            node->setIcon(0, previewState == ModelPreviewState::KnownNoPreview
-                                 ? smallNoPreviewIcon
-                                 : smallPlaceholderIcon);
-        }
-        for (int i = 0; i < node->childCount(); ++i) updateTreeItem(node->child(i));
-    };
-    for (int i = 0; i < ui->collectionTree->topLevelItemCount(); ++i) {
-        updateTreeItem(ui->collectionTree->topLevelItem(i));
+    QList<QTreeWidgetItem *> treeNodes = collectionTreeItemsByPath.values(sourcePath);
+    if (treeNodes.isEmpty() && filePath != sourcePath) {
+        treeNodes = collectionTreeItemsByPath.values(filePath);
+    }
+    for (QTreeWidgetItem *node : std::as_const(treeNodes)) {
+        if (!node) continue;
+        node->setData(0, ROLE_MODEL_PREVIEW_STATE, state);
+        node->setData(0, ROLE_PREVIEW_PLACEHOLDER, true);
+        node->setIcon(0, previewState == ModelPreviewState::KnownNoPreview
+                             ? smallNoPreviewIcon
+                             : smallPlaceholderIcon);
     }
 
     if (downloadManager && downloadManager->containsInfo(sourcePath)) {
