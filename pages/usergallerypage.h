@@ -5,6 +5,7 @@
 #include "utils/modelimagematcher.h"
 
 #include <QHash>
+#include <QFuture>
 #include <QIcon>
 #include <QImage>
 #include <QMap>
@@ -145,6 +146,7 @@ private:
     QSet<QString> m_loadedThumbPaths;
     QHash<QString, int> m_failedThumbLoads;
     quint64 m_generation = 0;
+    QFuture<void> m_scanFuture;
     quint64 m_layoutGeneration = 0;
 
     QString m_currentImagePath;

@@ -18,8 +18,9 @@ namespace {
 
 bool looksLikeComfyPromptObject(const QJsonObject &obj);
 
-QMap<QString, QString> readPngTextChunks(const QString &filePath)
+QMap<QString, QString> readPngTextChunks(const QString &filePath, bool *allTextRead = nullptr)
 {
+    if (allTextRead) *allTextRead = false;
     constexpr qint64 kMaxMetadataChunkBytes = 64LL * 1024LL * 1024LL;
     QMap<QString, QString> chunks;
     QFile file(filePath);
@@ -31,21 +32,24 @@ QMap<QString, QString> readPngTextChunks(const QString &filePath)
         return chunks;
     }
 
-    while (!file.atEnd()) {
-        const QByteArray lenData = file.read(4);
-        if (lenData.size() < 4) break;
-        const quint32 length = qFromBigEndian<quint32>(lenData.constData());
-        const QByteArray type = file.read(4);
-        if (type.size() < 4) break;
-
-        const qint64 chunkLength = static_cast<qint64>(length);
-        const qint64 remaining = file.size() - file.pos();
+    const qint64 fileSize = file.size();
+    bool needsPlugin = false;
+    while (file.pos() + 12 <= fileSize) {
+        char header[8];
+        if (file.read(header, sizeof(header)) != sizeof(header)) break;
+        const qint64 chunkLength = qFromBigEndian<quint32>(header);
+        const QByteArrayView type(header + 4, 4);
+        const qint64 remaining = fileSize - file.pos();
         if (remaining < chunkLength + 4) break; // payload + CRC must both exist
 
         const bool isMetadataChunk = type == "tEXt" || type == "iTXt" || type == "zTXt";
-        if (!isMetadataChunk || chunkLength > kMaxMetadataChunkBytes) {
+        if (!isMetadataChunk || type == "zTXt" || chunkLength > kMaxMetadataChunkBytes) {
+            if (isMetadataChunk) needsPlugin = true;
+            if (type == "IEND") {
+                if (allTextRead) *allTextRead = !needsPlugin && chunkLength == 0;
+                break;
+            }
             if (!file.seek(file.pos() + chunkLength + 4)) break;
-            if (type == "IEND") break;
             continue;
         }
 
@@ -53,16 +57,19 @@ QMap<QString, QString> readPngTextChunks(const QString &filePath)
         if (data.size() != chunkLength) break;
 
         if (type == "tEXt") {
-            const int nullPos = data.indexOf('\0');
+            const qsizetype nullPos = data.indexOf('\0');
             if (nullPos != -1) {
+                // PNG specifies Latin-1 for tEXt, but some generators write UTF-8.
+                const QByteArrayView value = QByteArrayView(data).sliced(nullPos + 1);
                 chunks.insert(QString::fromLatin1(data.left(nullPos)),
-                              QString::fromUtf8(data.mid(nullPos + 1)));
+                              value.isValidUtf8() ? QString::fromUtf8(value) : QString::fromLatin1(value));
             }
         } else if (type == "iTXt") {
             int pos = data.indexOf('\0');
             if (pos > 0 && pos + 5 < data.size()) {
                 const QString keyword = QString::fromLatin1(data.left(pos));
                 const uchar compressionFlag = static_cast<uchar>(data.at(pos + 1));
+                if (compressionFlag != 0) needsPlugin = true;
                 pos += 1; // keyword terminator
                 pos += 1; // compression flag
                 pos += 1; // compression method
@@ -750,14 +757,15 @@ QMap<QString, QString> extractImageMetadataTextChunks(const QString &filePath)
 
 ParsedImageMetadata parseImageMetadataFromFile(const QString &filePath)
 {
-    const QMap<QString, QString> chunks = readPngTextChunks(filePath);
+    bool allTextRead = false;
+    const QMap<QString, QString> chunks = readPngTextChunks(filePath, &allTextRead);
 
     QString parameters = chunks.value("parameters");
     QString promptJson = chunks.value("prompt");
     QString workflowJson = chunks.value("workflow");
 
     QImageReader reader(filePath);
-    if (reader.canRead()) {
+    if (!allTextRead && reader.canRead()) {
         if (parameters.isEmpty()) parameters = reader.text("parameters");
         if (promptJson.isEmpty()) promptJson = reader.text("prompt");
         if (workflowJson.isEmpty()) workflowJson = reader.text("workflow");

@@ -91,6 +91,7 @@ UserGalleryPage::UserGalleryPage(QWidget *parent)
 
     // 2. 初始化右侧上方 Tag 流式控件
     m_tagFlowWidget = new TagFlowWidget();
+    m_tagFlowWidget->setAutoExpandOnScroll(true);
     m_tagFlowWidget->setObjectName("tagFlowContainer");
     m_tagFlowWidget->setAttribute(Qt::WA_TranslucentBackground);
     ui->scrollAreaTags->viewport()->setAutoFillBackground(false);
@@ -301,6 +302,7 @@ UserGalleryFilterState UserGalleryPage::filterState() const
 
 void UserGalleryPage::invalidateAndReset()
 {
+    m_scanFuture.cancel();
     ++m_generation;
     ++m_layoutGeneration;
     resetThumbLoading();
@@ -308,6 +310,7 @@ void UserGalleryPage::invalidateAndReset()
 
 void UserGalleryPage::shutdown()
 {
+    m_scanFuture.cancel();
     m_isShuttingDown = true;
     if (m_tagSearchDebounceTimer) m_tagSearchDebounceTimer->stop();
     if (m_thumbLoadTimer) m_thumbLoadTimer->stop();
@@ -591,6 +594,7 @@ void UserGalleryPage::startScan(const QStringList &validGalleryPaths,
                                 const ModelImageMatcher::ModelUsageInput &modelInput)
 {
     m_extraLoraFilters.clear();
+    m_scanFuture.cancel();
     const quint64 scanGeneration = ++m_generation;
     ++m_layoutGeneration;
     clearGalleryView();
@@ -621,15 +625,47 @@ void UserGalleryPage::startScan(const QStringList &validGalleryPaths,
     auto matchedCount = QSharedPointer<std::atomic<int>>::create(0);
 
     QThreadPool *workerPool = m_backgroundThreadPool ? m_backgroundThreadPool : QThreadPool::globalInstance();
+    const int parseThreads = qBound(1, workerPool->maxThreadCount(), 4);
+    using ScanResult = QPair<QList<UserImageInfo>, QMap<QString, UserImageInfo>>;
     auto future = QtConcurrent::run(
         workerPool,
         [modelInput, matchMode, isGlobalMode, recursive, splitOnNewline, filterTags,
-         currentCacheCopy, validGalleryPaths, scannedCount, matchedCount, comfyModelNameFallback]() {
+         currentCacheCopy, validGalleryPaths, scannedCount, matchedCount, comfyModelNameFallback,
+         parseThreads](QPromise<ScanResult> &promise) {
             const auto candidate = isGlobalMode ? ModelImageMatcher::ModelUsageCandidate{}
                                                : ModelImageMatcher::buildCandidate(modelInput);
             const ModelImageMatcher::MatchOptions options{matchMode, comfyModelNameFallback};
             QList<UserImageInfo> results;
             QMap<QString, UserImageInfo> newCacheUpdates;
+            auto collectMatch = [&](const UserImageInfo &info) {
+                if (info.prompt.isEmpty() && info.parameters.isEmpty()) return;
+                if (isGlobalMode || ModelImageMatcher::matches(candidate, ModelImageMatcher::imageUsage(info), options)) {
+                    matchedCount->fetch_add(1, std::memory_order_relaxed);
+                    results.append(info);
+                }
+            };
+
+            // Bound outstanding reads and merge results only on the scan thread.
+            QThreadPool parsePool;
+            parsePool.setMaxThreadCount(parseThreads);
+            QList<UserImageInfo> pending;
+            auto parsePending = [&] {
+                if (pending.isEmpty() || promise.isCanceled()) return;
+                auto parseOne = [&](UserImageInfo &info) {
+                    if (!promise.isCanceled()) GalleryMetadata::parseImage(info.path, info, splitOnNewline, filterTags);
+                };
+                if (parseThreads == 1 || pending.size() == 1) {
+                    for (auto &info : pending) parseOne(info);
+                } else {
+                    QtConcurrent::blockingMap(&parsePool, pending, parseOne);
+                }
+                if (promise.isCanceled()) return;
+                for (const auto &info : std::as_const(pending)) {
+                    newCacheUpdates.insert(info.path, info);
+                    collectMatch(info);
+                }
+                pending.clear();
+            };
 
             const QDirIterator::IteratorFlag iterFlag = recursive
                 ? QDirIterator::Subdirectories
@@ -639,51 +675,37 @@ void UserGalleryPage::startScan(const QStringList &validGalleryPaths,
             for (const QString &root : validGalleryPaths) {
                 QDirIterator it(root, QStringList() << "*.png" << "*.jpg" << "*.jpeg" << "*.webp", QDir::Files, iterFlag);
                 while (it.hasNext()) {
-                    const QString path = it.next();
+                    if (promise.isCanceled()) return;
+                    const QFileInfo fi = it.nextFileInfo();
+                    const QString path = fi.filePath();
                     if (visited.contains(path)) continue;
                     visited.insert(path);
                     scannedCount->fetch_add(1, std::memory_order_relaxed);
 
-                    const QFileInfo fi = it.fileInfo();
                     const qint64 currentModified = fi.lastModified().toMSecsSinceEpoch();
-
-                    UserImageInfo info;
-                    bool needParse = true;
-
-                    if (currentCacheCopy.contains(path)) {
-                        const UserImageInfo &cachedInfo = currentCacheCopy.value(path);
-                        if (cachedInfo.lastModified == currentModified
-                            && cachedInfo.parserVersion >= GalleryMetadata::ParserVersion) {
-                            info = cachedInfo;
-                            needParse = false;
-                        }
-                    }
-
-                    if (needParse) {
+                    const auto cached = currentCacheCopy.constFind(path);
+                    if (cached != currentCacheCopy.cend() && cached->lastModified == currentModified
+                        && cached->parserVersion >= GalleryMetadata::ParserVersion) {
+                        collectMatch(cached.value());
+                    } else {
+                        auto &info = pending.emplaceBack();
                         info.path = path;
                         info.lastModified = currentModified;
-                        GalleryMetadata::parseImage(path, info, splitOnNewline, filterTags);
-                        newCacheUpdates.insert(path, info);
-                    }
-
-                    if (info.prompt.isEmpty() && info.parameters.isEmpty()) continue;
-
-                    const bool matched = isGlobalMode || ModelImageMatcher::matches(
-                        candidate, ModelImageMatcher::imageUsage(info), options);
-
-                    if (matched) {
-                        matchedCount->fetch_add(1, std::memory_order_relaxed);
-                        results.append(info);
+                        if (pending.size() >= 4 * parseThreads) parsePending();
                     }
                 }
             }
 
+            parsePending();
+            if (promise.isCanceled()) return;
             std::sort(results.begin(), results.end(), [](const UserImageInfo &a, const UserImageInfo &b) {
-                return a.lastModified > b.lastModified;
+                if (a.lastModified != b.lastModified) return a.lastModified > b.lastModified;
+                return a.path < b.path;
             });
 
-            return qMakePair(results, newCacheUpdates);
+            promise.addResult(ScanResult{std::move(results), std::move(newCacheUpdates)});
         });
+    m_scanFuture = future;
 
     auto *watcher = new QFutureWatcher<QPair<QList<UserImageInfo>, QMap<QString, UserImageInfo>>>(this);
 
@@ -713,15 +735,15 @@ void UserGalleryPage::startScan(const QStringList &validGalleryPaths,
             return;
         }
 
-        const auto resultPair = watcher->result();
-        QList<UserImageInfo> results = resultPair.first;
-        const QMap<QString, UserImageInfo> &newUpdates = resultPair.second;
+        auto resultPair = watcher->future().takeResult();
+        m_scanFuture = QFuture<void>();
+        const auto &newUpdates = resultPair.second;
 
         if (!newUpdates.isEmpty()) {
             emit cacheEntriesParsed(newUpdates);
         }
 
-        auto pendingResults = QSharedPointer<QList<UserImageInfo>>::create(std::move(results));
+        auto pendingResults = QSharedPointer<QList<UserImageInfo>>::create(std::move(resultPair.first));
         auto nextResultIndex = QSharedPointer<int>::create(0);
         const int resultCount = pendingResults->size();
         auto *batchTimer = new QTimer(this);
@@ -931,12 +953,14 @@ void UserGalleryPage::setupPromptToolbar()
     if (m_posTagWidget) return;
 
     m_posTagWidget = new TagFlowWidget(ui->galleryPosTagContainer);
+    m_posTagWidget->setAutoExpandOnScroll(true);
     m_posTagWidget->setObjectName("galleryPosTagWidget");
     m_posTagWidget->setAttribute(Qt::WA_TranslucentBackground);
     m_posTagWidget->setEditingEnabled(false);
     ui->layoutGalleryPosTags->addWidget(m_posTagWidget);
 
     m_negTagWidget = new TagFlowWidget(ui->galleryNegTagContainer);
+    m_negTagWidget->setAutoExpandOnScroll(true);
     m_negTagWidget->setObjectName("galleryNegTagWidget");
     m_negTagWidget->setAttribute(Qt::WA_TranslucentBackground);
     m_negTagWidget->setDefaultVisualRole(TagFlowWidget::VisualNegative);

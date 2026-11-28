@@ -4,7 +4,7 @@
 
 namespace GalleryMetadata {
 
-inline constexpr int ParserVersion = 10;
+inline constexpr int ParserVersion = 11;
 void parseImage(const QString &path, UserImageInfo &info,
                 bool splitOnNewline, const QStringList &filterTags);
 void populateParsedModelFields(UserImageInfo &info);

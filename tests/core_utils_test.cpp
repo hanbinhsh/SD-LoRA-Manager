@@ -283,6 +283,18 @@ void testPreview(const QTemporaryDir &dir)
     check(parseImageMetadataFromFile(path).positivePrompt == "changed", "rewritten metadata is current");
     check(!PreviewImageStore::savePreviewImageWithMetadata("invalid", dir.filePath("raw.png"), payload)
           && readFile(dir.filePath("raw.png")) == "invalid", "undecodable image retains raw fallback");
+
+    const QString cafeTag = QStringLiteral("sitting on the caf\u00e9 windowsill");
+    for (const QByteArray &encoded : {cafeTag.toLatin1(), cafeTag.toUtf8()}) {
+        // Supply the desired tEXt bytes to Qt's Latin-1 PNG writer.
+        image.setText("parameters", QString::fromLatin1(encoded));
+        check(image.save(path, "PNG"), "write encoded gallery prompt");
+        check(readFile(path).contains(QByteArrayLiteral("tEXtparameters\0") + encoded),
+              "fixture contains the requested raw tEXt encoding");
+        GalleryMetadata::parseImage(path, info, true, {});
+        check(info.prompt == cafeTag && info.cleanTags == QStringList{cafeTag},
+              "gallery TagFlow receives the accented tag from Latin-1 and UTF-8 PNGs");
+    }
 }
 
 void testTags(const QTemporaryDir &dir)

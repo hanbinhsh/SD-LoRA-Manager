@@ -1,9 +1,13 @@
 #include "ui_usergallerypage.h"
+#include "pages/usergallerypage.h"
 #include "utils/styleconstants.h"
 
 #include <QApplication>
 #include <QDebug>
 #include <QEventLoop>
+#include <QElapsedTimer>
+#include <QTemporaryDir>
+#include <QThreadPool>
 #include <QMouseEvent>
 #include <QScrollBar>
 #include <QTimer>
@@ -82,6 +86,57 @@ void verifyFirstVisible(QListWidget &view)
     }
     if (!first) return;
     verifyItem(view, first);
+}
+
+void testGalleryScanAndTagScroll()
+{
+    QTemporaryDir dir;
+    if (!dir.isValid()) { check(false, "create temporary gallery"); return; }
+    constexpr int imageCount = 64;
+    QImage image(32, 32, QImage::Format_RGB32);
+    image.fill(Qt::blue);
+    for (int i = 0; i < imageCount; ++i) {
+        QStringList tags;
+        for (int j = 0; j < 24; ++j) tags << QString("tag_%1_%2").arg(i).arg(j);
+        image.setText("parameters", tags.join(", "));
+        check(image.save(dir.filePath(QString("%1.png").arg(i))), "write gallery image");
+    }
+    QThreadPool pool;
+    pool.setMaxThreadCount(3);
+    QMap<QString, UserImageInfo> cache;
+    UserGalleryPage page;
+    page.setThreadPools(nullptr, &pool);
+    page.setImageCache(&cache);
+    int writes = 0;
+    QObject::connect(&page, &UserGalleryPage::cacheEntriesParsed, &page, [&](const auto &updates) {
+        cache.insert(updates);
+        ++writes;
+    });
+    page.resize(900, 600);
+    page.show();
+    auto scan = [&] {
+        page.startScan({dir.path(), dir.path()}, true, {}, {});
+        QElapsedTimer elapsed;
+        elapsed.start();
+        do { settle(); } while (page.imageCount() < imageCount && elapsed.elapsed() < 5000);
+        check(page.imageCount() == imageCount, "gallery scan returns unique images");
+    };
+    page.startScan({dir.path()}, true, {}, {});
+    scan();
+    check(writes == 1 && cache.size() == imageCount, "only the current scan publishes parsed entries");
+    scan();
+    check(writes == 1, "unchanged images reuse the cache");
+
+    auto *bar = page.findChild<QScrollArea*>("scrollAreaTags")->verticalScrollBar();
+    const int firstEnd = bar->maximum();
+    check(firstEnd > 0, "first tag batch fills the viewport");
+    bar->setValue(firstEnd);
+    settle();
+    const int secondEnd = bar->maximum();
+    check(secondEnd > firstEnd && bar->value() == firstEnd, "scroll to end appends tags in place");
+    bar->setValue(secondEnd);
+    settle();
+    check(bar->maximum() > secondEnd, "scroll to the next boundary appends another batch");
 }
 
 void testGallery()
@@ -165,6 +220,7 @@ int main(int argc, char **argv)
         std::fprintf(stderr, "%s\n", message.toUtf8().constData());
     });
     QApplication app(argc, argv);
+    testGalleryScanAndTagScroll();
     testGallery();
     return failures == 0 ? 0 : 1;
 }

@@ -314,13 +314,16 @@ if(BUILD_GALLERY_INTERACTION_TESTS)
     enable_testing()
     add_executable(gallery_interaction_test
         tests/gallery_interaction_test.cpp
-        pages/usergallerypage.ui
+        pages/usergallerypage.cpp pages/usergallerypage.h pages/usergallerypage.ui
+        widgets/tagflowwidget.h widgets/flowlayout.cpp
+        utils/gallerymetadata.cpp utils/imagemetadataparser.cpp utils/tagutils.cpp
+        utils/modelimagematcher.cpp utils/imagepresentation.cpp utils/imageloader.h
         widgets/gallerylistwidget.h
         widgets/gallerylistwidget.cpp
         utils/styleconstants.cpp
         resources.qrc)
-    target_include_directories(gallery_interaction_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-    target_link_libraries(gallery_interaction_test PRIVATE Qt6::Widgets)
+    target_include_directories(gallery_interaction_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/utils)
+    target_link_libraries(gallery_interaction_test PRIVATE Qt6::Widgets Qt6::Concurrent)
     set_target_properties(gallery_interaction_test PROPERTIES
         AUTOUIC_SEARCH_PATHS "${CMAKE_CURRENT_SOURCE_DIR}/pages"
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests")

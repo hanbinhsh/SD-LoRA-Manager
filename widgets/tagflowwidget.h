@@ -32,6 +32,7 @@
 #include <QResizeEvent>
 #include <QContextMenuEvent>
 #include <QPixmap>
+#include <QTimer>
 #include <QtMath>
 #include <utility>
 
@@ -125,6 +126,12 @@ public:
 
     void setEditingEnabled(bool enabled) {
         m_editingEnabled = enabled;
+    }
+
+    void setAutoExpandOnScroll(bool enabled) {
+        if (m_autoExpandOnScroll == enabled) return;
+        m_autoExpandOnScroll = enabled;
+        invalidateLayoutAndCache();
     }
 
     void setShowTranslation(bool show) {
@@ -263,6 +270,8 @@ protected:
     static constexpr int kDefaultDisplayLimit = 300;
     int m_displayLimit = kDefaultDisplayLimit;
     int m_renderedTagCount = 0;
+    bool m_autoExpandOnScroll = false;
+    bool m_expansionQueued = false;
     QRect m_loadMoreRect;
     QPixmap m_cachedPixmap;
     static constexpr qsizetype kMaxCachedPixels = 8 * 1024 * 1024;
@@ -369,7 +378,9 @@ protected:
         m_layoutDirty = false;
         m_cacheDirty = true;
 
+        m_loadMoreRect = QRect();
         if (m_tags.isEmpty()) {
+            m_renderedTagCount = 0;
             if (m_calculatedHeight != 50) {
                 m_calculatedHeight = 50;
                 setMinimumHeight(50);
@@ -397,7 +408,6 @@ protected:
         const int defaultItemH = m_showTranslation ? 42 : 26;
         int currentLineH = defaultItemH;
 
-        m_loadMoreRect = QRect();
         const bool applyCap = m_searchText.isEmpty() && (m_tags.size() > m_displayLimit + 30);
         m_renderedTagCount = applyCap ? m_displayLimit : m_tags.size();
 
@@ -468,7 +478,7 @@ protected:
             currentLineH = qMax(currentLineH, itemH);
         }
 
-        if (applyCap) {
+        if (applyCap && !m_autoExpandOnScroll) {
             const int hiddenCount = qMax(1, int(m_tags.size()) - m_renderedTagCount);
             const QString moreText = AppText::tr("⬇ 展开更多 Tag (剩余 %1 个)").arg(hiddenCount);
             const int moreW = qMin(maxLineWidth, fmEn.horizontalAdvance(moreText) + paddingX * 2 + 12);
@@ -725,6 +735,26 @@ protected:
         } else {
             paintTags(p, event->rect());
         }
+
+        // Defer layout until after painting, including inside nested scroll areas.
+        if (!m_expansionQueued && endOfBatchVisible()) {
+            m_expansionQueued = true;
+            QTimer::singleShot(0, this, [this] {
+                m_expansionQueued = false;
+                if (endOfBatchVisible()) expandNextBatch();
+            });
+        }
+    }
+
+    bool endOfBatchVisible() const {
+        return m_autoExpandOnScroll && m_renderedTagCount < m_tags.size()
+            && visibleRegion().intersects(QRect(0, m_calculatedHeight - 1, width(), 1));
+    }
+
+    void expandNextBatch() {
+        const int remaining = int(m_tags.size()) - m_displayLimit;
+        m_displayLimit += remaining <= 600 ? remaining : 500;
+        invalidateLayoutAndCache();
     }
 
     void resizeEvent(QResizeEvent *event) override {
@@ -738,13 +768,7 @@ protected:
         ensureLayout();
         if (event->button() == Qt::LeftButton) {
             if (!m_loadMoreRect.isNull() && m_loadMoreRect.contains(event->pos())) {
-                const int remaining = int(m_tags.size()) - m_displayLimit;
-                if (remaining <= 600) {
-                    m_displayLimit = m_tags.size();
-                } else {
-                    m_displayLimit += 500;
-                }
-                invalidateLayoutAndCache();
+                expandNextBatch();
                 event->accept();
                 return;
             }
