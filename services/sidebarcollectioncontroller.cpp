@@ -17,6 +17,7 @@
 #include <QMenu>
 #include <QPushButton>
 #include <QScrollBar>
+#include <QSignalBlocker>
 #include <QTimer>
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
@@ -153,6 +154,14 @@ void sortModelList(QListWidget *modelList,
 {
     if (!modelList) return;
 
+    QListWidgetItem *previousCurrent = modelList->currentItem();
+    if (!isModelListItem(previousCurrent)) previousCurrent = nullptr;
+    QSet<QListWidgetItem*> previousSelected;
+    for (QListWidgetItem *sel : modelList->selectedItems()) {
+        if (isModelListItem(sel)) previousSelected.insert(sel);
+    }
+
+    const QSignalBlocker blocker(modelList);
     QList<QListWidgetItem*> items;
     while (modelList->count() > 0) {
         QListWidgetItem *item = modelList->takeItem(0);
@@ -244,6 +253,15 @@ void sortModelList(QListWidget *modelList,
             modelList->addItem(item);
         }
     }
+
+    if (previousCurrent && items.contains(previousCurrent)) {
+        modelList->setCurrentItem(previousCurrent);
+    }
+    for (QListWidgetItem *item : items) {
+        if (previousSelected.contains(item)) {
+            item->setSelected(true);
+        }
+    }
 }
 
 void rebuildSortFilterMenu(QObject *owner,
@@ -301,6 +319,18 @@ void rebuildCollectionTree(const CollectionTreeBuildInput &in)
 
     QSet<QString> expandedCollections;
     int scrollPos = 0;
+
+    QString selectedFilePath;
+    if (QTreeWidgetItem *curTreeItem = in.tree->currentItem()) {
+        selectedFilePath = curTreeItem->data(0, ROLE_FILE_PATH).toString();
+    }
+    if (selectedFilePath.isEmpty()) {
+        if (QListWidgetItem *curListItem = in.modelList->currentItem()) {
+            if (isModelListItem(curListItem)) {
+                selectedFilePath = curListItem->data(ROLE_FILE_PATH).toString();
+            }
+        }
+    }
 
     if (in.isFirstTreeRefresh && *in.isFirstTreeRefresh && in.restoreTreeState) {
         expandedCollections = in.startupExpandedCollections;
@@ -538,6 +568,33 @@ void rebuildCollectionTree(const CollectionTreeBuildInput &in)
         }
     } else {
         addCollectionGroup(nullptr, QString());
+    }
+
+    if (!selectedFilePath.isEmpty() && in.treeItemsByPath) {
+        const QList<QTreeWidgetItem *> matches = in.treeItemsByPath->values(selectedFilePath);
+        QTreeWidgetItem *targetNode = nullptr;
+        for (QTreeWidgetItem *candidate : matches) {
+            if (!candidate) continue;
+            bool allParentsExpanded = true;
+            for (QTreeWidgetItem *p = candidate->parent(); p; p = p->parent()) {
+                if (!p->isExpanded()) {
+                    allParentsExpanded = false;
+                    break;
+                }
+            }
+            if (allParentsExpanded) {
+                targetNode = candidate;
+                break;
+            }
+        }
+        if (!targetNode && !matches.isEmpty()) {
+            targetNode = matches.first();
+        }
+        if (targetNode) {
+            const QSignalBlocker blocker(in.tree);
+            in.tree->setCurrentItem(targetNode);
+            targetNode->setSelected(true);
+        }
     }
 
     in.tree->setAnimated(true);

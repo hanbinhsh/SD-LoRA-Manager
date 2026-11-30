@@ -1057,6 +1057,23 @@ void MainWindow::scanModels(const QStringList &paths, std::function<void()> onCo
     loadTimer.start();
     modelScanRunning = true;
     ++modelUsageStatsToken;
+
+    // 刷新前记录当前选中的模型路径，扫描完成后恢复列表与收藏树的选中高亮
+    QString previousSelectedPath;
+    if (QListWidgetItem *cur = ui->modelList->currentItem()) {
+        if (isModelListItem(cur)) {
+            previousSelectedPath = cur->data(ROLE_FILE_PATH).toString();
+        }
+    }
+    if (previousSelectedPath.isEmpty() && ui->collectionTree) {
+        if (QTreeWidgetItem *curTree = ui->collectionTree->currentItem()) {
+            previousSelectedPath = curTree->data(0, ROLE_FILE_PATH).toString();
+        }
+    }
+    if (previousSelectedPath.isEmpty() && !currentMeta.filePath.isEmpty()) {
+        previousSelectedPath = currentMeta.filePath;
+    }
+
     // 同步清空列表，随后把繁重的目录遍历 + JSON 解析放到后台线程，避免大模型库卡 UI。
     modelItemByPath.clear();
     if (homeGalleryPage) homeGalleryPage->clearItems();
@@ -1082,7 +1099,7 @@ void MainWindow::scanModels(const QStringList &paths, std::function<void()> onCo
 
     auto *watcher = new QFutureWatcher<QList<ModelScanner::ScannedModelEntry>>(this);
     connect(watcher, &QFutureWatcherBase::finished, this,
-            [this, watcher, token, loadTimer, onComplete = std::move(onComplete)]() {
+            [this, watcher, token, loadTimer, previousSelectedPath, onComplete = std::move(onComplete)]() {
         const QList<ModelScanner::ScannedModelEntry> entries = watcher->result();
         watcher->deleteLater();
         // 期间又触发了新的扫描：丢弃过期结果，避免把旧条目塞进已被清空的列表。
@@ -1172,6 +1189,14 @@ void MainWindow::scanModels(const QStringList &paths, std::function<void()> onCo
         updateSortFilterButtonText(); // 下拉框在静默状态下重建了，手动刷新按钮文案
 
         ui->modelList->setUpdatesEnabled(true);
+
+        if (!previousSelectedPath.isEmpty()) {
+            if (QListWidgetItem *restoredItem = findModelItemByFilePath(previousSelectedPath)) {
+                const QSignalBlocker blocker(ui->modelList);
+                ui->modelList->setCurrentItem(restoredItem);
+                restoredItem->setSelected(true);
+            }
+        }
 
         modelScanRunning = false;
         // executeSort already rebuilds both home gallery and collection tree.
