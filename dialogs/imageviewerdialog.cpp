@@ -1,5 +1,6 @@
 #include "imageviewerdialog.h"
 #include "ui_imageviewerdialog.h"
+#include "utils/elidedlabelhelper.h"
 
 #include <QEvent>
 #include <QFileInfo>
@@ -96,8 +97,11 @@ void ImageViewerDialog::requestCurrentImage()
     }
 
     fitMode = true;
-    ui->lblFileName->setText(QFileInfo(paths.at(currentIndex)).fileName());
-    ui->lblFileName->setToolTip(paths.at(currentIndex));
+    ElidedLabelHelper::setElidedText(
+        ui->lblFileName,
+        QFileInfo(paths.at(currentIndex)).fileName(),
+        Qt::ElideMiddle,
+        paths.at(currentIndex));
     displayMessage(QStringLiteral("正在加载图片..."));
 
     if (loadWatcher->isRunning()) {

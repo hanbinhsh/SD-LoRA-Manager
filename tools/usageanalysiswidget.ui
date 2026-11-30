@@ -692,6 +692,12 @@
           <layout class="QVBoxLayout" name="layoutGraphDetail">
            <item>
             <widget class="QLabel" name="lblGraphSelectedTitle">
+             <property name="sizePolicy">
+              <sizepolicy hsizetype="Ignored" vsizetype="Preferred">
+               <horstretch>0</horstretch>
+               <verstretch>0</verstretch>
+              </sizepolicy>
+             </property>
              <property name="text">
               <string>点击画布中的节点查看其共现 Tag 与模型。</string>
              </property>

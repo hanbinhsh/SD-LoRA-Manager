@@ -59,7 +59,7 @@
          <item>
           <widget class="QLabel" name="lblImage">
            <property name="sizePolicy">
-            <sizepolicy hsizetype="Expanding" vsizetype="Expanding">
+            <sizepolicy hsizetype="Ignored" vsizetype="Expanding">
              <horstretch>0</horstretch>
              <verstretch>0</verstretch>
             </sizepolicy>
@@ -492,6 +492,12 @@ Click or Drag Image Here</string>
            </property>
            <item>
             <widget class="QLabel" name="lblWd14Image">
+             <property name="sizePolicy">
+              <sizepolicy hsizetype="Ignored" vsizetype="Preferred">
+               <horstretch>0</horstretch>
+               <verstretch>0</verstretch>
+              </sizepolicy>
+             </property>
              <property name="minimumSize">
               <size>
                <width>350</width>
@@ -539,11 +545,17 @@ Click or Drag Image Here</string>
              </item>
              <item>
               <widget class="QLabel" name="lblWd14Status">
+               <property name="sizePolicy">
+                <sizepolicy hsizetype="Ignored" vsizetype="Preferred">
+                 <horstretch>0</horstretch>
+                 <verstretch>0</verstretch>
+                </sizepolicy>
+               </property>
                <property name="text">
                 <string>请选择图片和 WD14 模型目录。</string>
                </property>
                <property name="wordWrap">
-                <bool>true</bool>
+                <bool>false</bool>
                </property>
               </widget>
              </item>
@@ -663,6 +675,12 @@ Click or Drag Image Here</string>
               <widget class="QComboBox" name="comboWd14Preset">
                <property name="editable">
                 <bool>true</bool>
+               </property>
+               <property name="sizeAdjustPolicy">
+                <enum>QComboBox::SizeAdjustPolicy::AdjustToMinimumContentsLengthWithIcon</enum>
+               </property>
+               <property name="minimumContentsLength">
+                <number>12</number>
                </property>
                <item>
                 <property name="text">
@@ -969,11 +987,17 @@ Click or Drag Image Here</string>
            </item>
            <item>
             <widget class="QLabel" name="lblWd14HistoryStatus">
+             <property name="sizePolicy">
+              <sizepolicy hsizetype="Ignored" vsizetype="Preferred">
+               <horstretch>0</horstretch>
+               <verstretch>0</verstretch>
+              </sizepolicy>
+             </property>
              <property name="text">
               <string>首次进入时加载反推历史。</string>
              </property>
              <property name="wordWrap">
-              <bool>true</bool>
+              <bool>false</bool>
              </property>
             </widget>
            </item>
@@ -1136,11 +1160,17 @@ Click or Drag Image Here</string>
          <layout class="QHBoxLayout" name="layoutWd14BatchSettings">
           <item>
            <widget class="QLabel" name="lblWd14BatchSettingsSummary">
+            <property name="sizePolicy">
+             <sizepolicy hsizetype="Ignored" vsizetype="Preferred">
+              <horstretch>1</horstretch>
+              <verstretch>0</verstretch>
+             </sizepolicy>
+            </property>
             <property name="text">
              <string>模型: 未设置 | 预设: default.json | 阈值: 0.35</string>
             </property>
             <property name="wordWrap">
-             <bool>true</bool>
+             <bool>false</bool>
             </property>
            </widget>
           </item>
@@ -1360,11 +1390,17 @@ Click or Drag Image Here</string>
           <layout class="QVBoxLayout" name="layoutWd14BatchDetail">
            <item>
             <widget class="QLabel" name="lblWd14BatchSelectedPath">
+             <property name="sizePolicy">
+              <sizepolicy hsizetype="Ignored" vsizetype="Preferred">
+               <horstretch>0</horstretch>
+               <verstretch>0</verstretch>
+              </sizepolicy>
+             </property>
              <property name="text">
               <string>未选择任务</string>
              </property>
              <property name="wordWrap">
-              <bool>true</bool>
+              <bool>false</bool>
              </property>
             </widget>
            </item>
@@ -1384,11 +1420,17 @@ Click or Drag Image Here</string>
        </item>
        <item>
         <widget class="QLabel" name="lblWd14BatchStatus">
+         <property name="sizePolicy">
+          <sizepolicy hsizetype="Ignored" vsizetype="Preferred">
+           <horstretch>0</horstretch>
+           <verstretch>0</verstretch>
+          </sizepolicy>
+         </property>
          <property name="text">
           <string>请选择图片文件夹并扫描。</string>
          </property>
          <property name="wordWrap">
-          <bool>true</bool>
+          <bool>false</bool>
          </property>
         </widget>
        </item>
@@ -1426,20 +1468,13 @@ Click or Drag Image Here</string>
           </widget>
          </item>
          <item>
-          <spacer name="horizontalSpacerCompareOptions">
-           <property name="orientation">
-            <enum>Qt::Orientation::Horizontal</enum>
-           </property>
-           <property name="sizeHint" stdset="0">
-            <size>
-             <width>40</width>
-             <height>20</height>
-            </size>
-           </property>
-          </spacer>
-         </item>
-         <item>
           <widget class="QLabel" name="lblCompareStatus">
+           <property name="sizePolicy">
+            <sizepolicy hsizetype="Ignored" vsizetype="Preferred">
+             <horstretch>1</horstretch>
+             <verstretch>0</verstretch>
+            </sizepolicy>
+           </property>
            <property name="maximumSize">
             <size>
              <width>16777215</width>
@@ -1448,6 +1483,9 @@ Click or Drag Image Here</string>
            </property>
            <property name="text">
             <string>请选择两张图片进行对比。</string>
+           </property>
+           <property name="alignment">
+            <set>Qt::AlignmentFlag::AlignRight|Qt::AlignmentFlag::AlignTrailing|Qt::AlignmentFlag::AlignVCenter</set>
            </property>
           </widget>
          </item>
@@ -1621,6 +1659,12 @@ Click or Drag Image Here</string>
          </property>
          <item>
           <widget class="QLabel" name="lblComparePreviewA">
+           <property name="sizePolicy">
+            <sizepolicy hsizetype="Ignored" vsizetype="Preferred">
+             <horstretch>0</horstretch>
+             <verstretch>0</verstretch>
+            </sizepolicy>
+           </property>
            <property name="minimumSize">
             <size>
              <width>260</width>
@@ -1641,6 +1685,12 @@ Click or Drag Image Here</string>
          </item>
          <item>
           <widget class="QLabel" name="lblComparePreviewB">
+           <property name="sizePolicy">
+            <sizepolicy hsizetype="Ignored" vsizetype="Preferred">
+             <horstretch>0</horstretch>
+             <verstretch>0</verstretch>
+            </sizepolicy>
+           </property>
            <property name="minimumSize">
             <size>
              <width>260</width>

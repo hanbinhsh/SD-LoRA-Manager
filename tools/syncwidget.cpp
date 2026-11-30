@@ -1,4 +1,5 @@
 #include "utils/applanguage.h"
+#include "utils/elidedlabelhelper.h"
 #include "syncwidget.h"
 #include "ui_syncwidget.h"
 #include "dialogs/foldersyncdeletedialog.h"
@@ -1236,6 +1237,11 @@ void SyncWidget::setFolderSyncUiBusy(bool busy)
     ui->btnCancelFolderSync->setEnabled(busy);
 }
 
+void SyncWidget::setFolderSyncSummary(const QString &text)
+{
+    ElidedLabelHelper::setElidedText(ui->lblFolderSyncSummary, text, Qt::ElideMiddle);
+}
+
 void SyncWidget::logFolderSyncMsg(const QString &msg)
 {
     enqueueFolderSyncLog(msg);
@@ -1308,7 +1314,7 @@ void SyncWidget::onClearFolderSyncLog()
     if (!isFolderTaskRunning()) {
         ui->progressFolderSync->setRange(0, 100);
         ui->progressFolderSync->setValue(0);
-        ui->lblFolderSyncSummary->setText(AppText::tr("就绪"));
+        setFolderSyncSummary(AppText::tr("就绪"));
     }
 }
 
@@ -1349,7 +1355,7 @@ void SyncWidget::startFolderPlanAsync(FolderTaskKind targetKind, bool isAuto)
     m_folderPendingPlanIsAuto = isAuto;
     setFolderSyncUiBusy(true);
     ui->progressFolderSync->setRange(0, 0); // indeterminate progress while scanning
-    ui->lblFolderSyncSummary->setText(
+    setFolderSyncSummary(
         targetKind == FolderTaskKind::Preview
             ? AppText::tr("正在扫描并预览变更...")
             : AppText::tr("正在扫描并分析差异..."));
@@ -1371,7 +1377,7 @@ void SyncWidget::startFolderPlanAsync(FolderTaskKind targetKind, bool isAuto)
                 self->ui->progressFolderSync->setRange(0, total);
                 self->ui->progressFolderSync->setValue(done);
             }
-            self->ui->lblFolderSyncSummary->setText(status);
+            self->setFolderSyncSummary(status);
         }, Qt::QueuedConnection);
     };
 
@@ -1395,7 +1401,7 @@ void SyncWidget::onFolderPlanFinished()
         ui->progressFolderSync->setRange(0, 100);
         ui->progressFolderSync->setValue(0);
         const QString msg = AppText::tr("扫描已取消。");
-        ui->lblFolderSyncSummary->setText(msg);
+        setFolderSyncSummary(msg);
         logFolderSyncMsg(msg);
         return;
     }
@@ -1407,7 +1413,7 @@ void SyncWidget::onFolderPlanFinished()
         if (!isAuto) {
             QMessageBox::warning(this, AppText::tr("参数无效"), plan.errorMessage);
         }
-        ui->lblFolderSyncSummary->setText(plan.errorMessage);
+        setFolderSyncSummary(plan.errorMessage);
         logFolderSyncMsg(plan.errorMessage);
         return;
     }
@@ -1427,7 +1433,7 @@ void SyncWidget::onFolderPlanFinished()
         if (plan.filteredOutCount > 0) {
             summary += AppText::tr("，筛选排除 %1 个").arg(plan.filteredOutCount);
         }
-        ui->lblFolderSyncSummary->setText(summary);
+        setFolderSyncSummary(summary);
         enqueueFolderSyncLog(summary);
 
         if (pending == 0) {
@@ -1475,7 +1481,7 @@ void SyncWidget::executePreparedFolderPlan(const FolderSyncPlan &plan, bool isAu
             QMessageBox::Yes | QMessageBox::No,
             QMessageBox::No);
         if (answer != QMessageBox::Yes) {
-            ui->lblFolderSyncSummary->setText(AppText::tr("已取消同步"));
+            setFolderSyncSummary(AppText::tr("已取消同步"));
             return;
         }
     }
@@ -1490,10 +1496,10 @@ void SyncWidget::executePreparedFolderPlan(const FolderSyncPlan &plan, bool isAu
             if (plan.filteredOutCount > 0) {
                 msg += AppText::tr("，筛选排除 %1 个").arg(plan.filteredOutCount);
             }
-            ui->lblFolderSyncSummary->setText(msg);
+            setFolderSyncSummary(msg);
             logFolderSyncMsg(msg);
         } else {
-            ui->lblFolderSyncSummary->setText(AppText::tr("自动同步监听中（无新增差异）"));
+            setFolderSyncSummary(AppText::tr("自动同步监听中（无新增差异）"));
         }
         return;
     }
@@ -1507,7 +1513,7 @@ void SyncWidget::executePreparedFolderPlan(const FolderSyncPlan &plan, bool isAu
     setFolderSyncUiBusy(true);
     ui->progressFolderSync->setRange(0, pending);
     ui->progressFolderSync->setValue(0);
-    ui->lblFolderSyncSummary->setText(AppText::tr("正在同步 0 / %1 ...").arg(pending));
+    setFolderSyncSummary(AppText::tr("正在同步 0 / %1 ...").arg(pending));
     logFolderSyncMsg(isAuto
                          ? AppText::tr("[自动同步] 检测到变更：%1 -> %2（共 %3 个待处理文件，%4）")
                                .arg(plan.folderA, plan.folderB)
@@ -1528,7 +1534,7 @@ void SyncWidget::executePreparedFolderPlan(const FolderSyncPlan &plan, bool isAu
             if (!self) return;
             self->ui->progressFolderSync->setRange(0, qMax(1, total));
             self->ui->progressFolderSync->setValue(done);
-            self->ui->lblFolderSyncSummary->setText(
+            self->setFolderSyncSummary(
                 AppText::tr("正在同步 %1 / %2 ...").arg(done).arg(total));
             self->enqueueFolderSyncLog(line);
         }, Qt::QueuedConnection);
@@ -1561,7 +1567,7 @@ void SyncWidget::onCompareFolders()
     m_folderTaskKind = FolderTaskKind::Compare;
     setFolderSyncUiBusy(true);
     ui->progressFolderSync->setRange(0, 0);
-    ui->lblFolderSyncSummary->setText(AppText::tr("正在对比两个文件夹..."));
+    setFolderSyncSummary(AppText::tr("正在对比两个文件夹..."));
     logFolderSyncMsg(AppText::tr("开始对比文件夹 A 与文件夹 B（按当前时间与筛选条件）..."));
 
     auto cancelFlag = std::make_shared<std::atomic_bool>(false);
@@ -1576,7 +1582,7 @@ void SyncWidget::onCompareFolders()
                 self->ui->progressFolderSync->setRange(0, total);
                 self->ui->progressFolderSync->setValue(done);
             }
-            self->ui->lblFolderSyncSummary->setText(status);
+            self->setFolderSyncSummary(status);
         }, Qt::QueuedConnection);
     };
 
@@ -1598,7 +1604,7 @@ void SyncWidget::onFolderCompareFinished()
         ui->progressFolderSync->setRange(0, 100);
         ui->progressFolderSync->setValue(0);
         const QString msg = AppText::tr("文件对比已取消。");
-        ui->lblFolderSyncSummary->setText(msg);
+        setFolderSyncSummary(msg);
         logFolderSyncMsg(msg);
         return;
     }
@@ -1608,7 +1614,7 @@ void SyncWidget::onFolderCompareFinished()
         ui->progressFolderSync->setRange(0, 100);
         ui->progressFolderSync->setValue(0);
         QMessageBox::warning(this, AppText::tr("参数无效"), res.errorMessage);
-        ui->lblFolderSyncSummary->setText(res.errorMessage);
+        setFolderSyncSummary(res.errorMessage);
         logFolderSyncMsg(res.errorMessage);
         return;
     }
@@ -1629,7 +1635,7 @@ void SyncWidget::onFolderCompareFinished()
                                 .arg(res.onlyInBCount)
                                 .arg(res.excludedInACount)
                                 .arg(res.excludedInBCount);
-    ui->lblFolderSyncSummary->setText(summary);
+    setFolderSyncSummary(summary);
     enqueueFolderSyncLog(summary);
 
     constexpr int kMaxCompareLogLines = 200;
@@ -1681,7 +1687,7 @@ void SyncWidget::onDeleteToTrashClicked()
     setFolderSyncUiBusy(true);
     ui->progressFolderSync->setRange(0, paths.size());
     ui->progressFolderSync->setValue(0);
-    ui->lblFolderSyncSummary->setText(
+    setFolderSyncSummary(
         permanent
             ? AppText::tr("正在直接删除 0 / %1 ...").arg(paths.size())
             : AppText::tr("正在移入回收站 0 / %1 ...").arg(paths.size()));
@@ -1700,7 +1706,7 @@ void SyncWidget::onDeleteToTrashClicked()
             if (!self) return;
             self->ui->progressFolderSync->setRange(0, qMax(1, total));
             self->ui->progressFolderSync->setValue(done);
-            self->ui->lblFolderSyncSummary->setText(
+            self->setFolderSyncSummary(
                 permanent
                     ? AppText::tr("正在直接删除 %1 / %2 ...").arg(done).arg(total)
                     : AppText::tr("正在移入回收站 %1 / %2 ...").arg(done).arg(total));
@@ -1735,7 +1741,7 @@ void SyncWidget::onFolderTrashFinished()
             ? AppText::tr("回收站清理已取消：已移入回收站 %1 个，失败 %2 个").arg(res.deletedCount).arg(res.failedCount)
             : AppText::tr("回收站清理完成：已移入回收站 %1 个，失败 %2 个").arg(res.deletedCount).arg(res.failedCount);
     }
-    ui->lblFolderSyncSummary->setText(summary);
+    setFolderSyncSummary(summary);
     logFolderSyncMsg(summary);
 
     if (ui->chkAutoFolderSync->isChecked()) {
@@ -1750,7 +1756,7 @@ void SyncWidget::onCancelFolderSync()
     if (!isFolderTaskRunning() || !m_folderSyncCancelFlag) return;
     m_folderSyncCancelFlag->store(true);
     ui->btnCancelFolderSync->setEnabled(false);
-    ui->lblFolderSyncSummary->setText(AppText::tr("正在取消当前任务..."));
+    setFolderSyncSummary(AppText::tr("正在取消当前任务..."));
     logFolderSyncMsg(AppText::tr("已请求取消当前任务，等待当前文件处理完成..."));
 }
 
@@ -1767,7 +1773,7 @@ void SyncWidget::onFolderSyncFinished()
                                 .arg(result.movedCount)
                                 .arg(result.skippedCount)
                                 .arg(result.failedCount);
-        ui->lblFolderSyncSummary->setText(msg);
+        setFolderSyncSummary(msg);
         logFolderSyncMsg(msg);
     } else {
         QString summary = AppText::tr("同步完成：复制 %1，移动 %2，跳过 %3，失败 %4（传输 %5）")
@@ -1782,7 +1788,7 @@ void SyncWidget::onFolderSyncFinished()
 
         ui->progressFolderSync->setRange(0, 100);
         ui->progressFolderSync->setValue(100);
-        ui->lblFolderSyncSummary->setText(summary);
+        setFolderSyncSummary(summary);
         logFolderSyncMsg(summary);
     }
 

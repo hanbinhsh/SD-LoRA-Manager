@@ -93,6 +93,14 @@ int main(int argc, char **argv)
     }), "rapid reuse displays the newest image instead of a stale load");
     check(viewer->size() == windowSize && !viewer->isModal(),
           "reusing the viewer preserves geometry and nonmodal behavior");
+    const QString longName = QString(180, QLatin1Char('a')) + QStringLiteral("_very_long_filename.png");
+    const QString longPath = dir.filePath(longName);
+    check(replacementImage.save(longPath), "create long-filename fixture");
+    viewer->setImages({longPath}, 0);
+    QCoreApplication::processEvents();
+    check(viewer->size() == windowSize
+          && viewer->findChild<QLabel*>("lblFileName")->sizePolicy().horizontalPolicy() == QSizePolicy::Ignored,
+          "long filename does not stretch ImageViewerDialog width");
     viewer->setImages({}, 0);
     check(!viewer->findChild<QPushButton*>("btnNext")->isEnabled()
           && !viewer->findChild<QPushButton*>("btnPrevious")->isEnabled(), "empty replacement is safe");

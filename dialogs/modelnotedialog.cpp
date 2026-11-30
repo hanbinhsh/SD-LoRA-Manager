@@ -1,4 +1,5 @@
 #include "utils/applanguage.h"
+#include "utils/elidedlabelhelper.h"
 #include "modelnotedialog.h"
 #include "ui_modelnotedialog.h"
 
@@ -52,7 +53,10 @@ ModelNoteDialog::~ModelNoteDialog()
 
 void ModelNoteDialog::setModelName(const QString &name)
 {
-    ui->lblModelName->setText(name.isEmpty() ? AppText::tr("当前模型") : name);
+    ElidedLabelHelper::setElidedText(
+        ui->lblModelName,
+        name.isEmpty() ? AppText::tr("当前模型") : name,
+        Qt::ElideMiddle);
 }
 
 void ModelNoteDialog::setRating(double rating)

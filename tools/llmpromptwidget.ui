@@ -628,28 +628,30 @@
           <layout class="QHBoxLayout" name="horizontalLayoutChatHeader">
            <item>
             <widget class="QLabel" name="lblChatTitle">
+             <property name="sizePolicy">
+              <sizepolicy hsizetype="Ignored" vsizetype="Preferred">
+               <horstretch>1</horstretch>
+               <verstretch>0</verstretch>
+              </sizepolicy>
+             </property>
              <property name="text">
               <string>未选择对话</string>
              </property>
             </widget>
            </item>
            <item>
-            <spacer name="horizontalSpacerChatHeader">
-             <property name="orientation">
-              <enum>Qt::Orientation::Horizontal</enum>
-             </property>
-             <property name="sizeHint" stdset="0">
-              <size>
-               <width>40</width>
-               <height>20</height>
-              </size>
-             </property>
-            </spacer>
-           </item>
-           <item>
             <widget class="QLabel" name="lblChatModelInfo">
+             <property name="sizePolicy">
+              <sizepolicy hsizetype="Ignored" vsizetype="Preferred">
+               <horstretch>1</horstretch>
+               <verstretch>0</verstretch>
+              </sizepolicy>
+             </property>
              <property name="text">
               <string>模型：未设置</string>
+             </property>
+             <property name="alignment">
+              <set>Qt::AlignmentFlag::AlignRight|Qt::AlignmentFlag::AlignTrailing|Qt::AlignmentFlag::AlignVCenter</set>
              </property>
             </widget>
            </item>
@@ -681,23 +683,16 @@
           <layout class="QHBoxLayout" name="horizontalLayoutChatImages">
            <item>
             <widget class="QLabel" name="lblChatImageInfo">
+             <property name="sizePolicy">
+              <sizepolicy hsizetype="Ignored" vsizetype="Preferred">
+               <horstretch>1</horstretch>
+               <verstretch>0</verstretch>
+              </sizepolicy>
+             </property>
              <property name="text">
               <string>图片：未选择</string>
              </property>
             </widget>
-           </item>
-           <item>
-            <spacer name="horizontalSpacerChatImages">
-             <property name="orientation">
-              <enum>Qt::Orientation::Horizontal</enum>
-             </property>
-             <property name="sizeHint" stdset="0">
-              <size>
-               <width>40</width>
-               <height>20</height>
-              </size>
-             </property>
-            </spacer>
            </item>
            <item>
             <widget class="QPushButton" name="btnChatAddImages">
@@ -719,23 +714,16 @@
           <layout class="QHBoxLayout" name="horizontalLayoutChatFooter">
            <item>
             <widget class="QLabel" name="lblChatStatus">
+             <property name="sizePolicy">
+              <sizepolicy hsizetype="Ignored" vsizetype="Preferred">
+               <horstretch>1</horstretch>
+               <verstretch>0</verstretch>
+              </sizepolicy>
+             </property>
              <property name="text">
               <string>待命</string>
              </property>
             </widget>
-           </item>
-           <item>
-            <spacer name="horizontalSpacerChatFooter">
-             <property name="orientation">
-              <enum>Qt::Orientation::Horizontal</enum>
-             </property>
-             <property name="sizeHint" stdset="0">
-              <size>
-               <width>40</width>
-               <height>20</height>
-              </size>
-             </property>
-            </spacer>
            </item>
            <item>
             <widget class="QCheckBox" name="chkChatEnableThinking">

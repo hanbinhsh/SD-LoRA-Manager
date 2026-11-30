@@ -134,6 +134,10 @@ private:
     void stopWd14Batch();
     void clearWd14Batch();
     void setWd14BatchRunning(bool running);
+    void setWd14Status(const QString &text);
+    void setWd14HistoryStatus(const QString &text);
+    void setWd14BatchStatus(const QString &text);
+    void setCompareStatus(const QString &text);
     void updateWd14BatchSettingsSummary();
     void updateWd14BatchCaptionPreview();
     void updateWd14BatchCounts();

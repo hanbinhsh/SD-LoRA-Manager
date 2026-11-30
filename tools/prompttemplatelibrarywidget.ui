@@ -212,6 +212,12 @@
             </item>
             <item>
              <widget class="QLabel" name="lblGenerateImageStatus">
+              <property name="sizePolicy">
+               <sizepolicy hsizetype="Ignored" vsizetype="Preferred">
+                <horstretch>0</horstretch>
+                <verstretch>0</verstretch>
+               </sizepolicy>
+              </property>
               <property name="text">
                <string>选择图片后解析，选中 Tag 并添加到当前提示词。</string>
               </property>
@@ -1024,6 +1030,12 @@
             </item>
             <item>
              <widget class="QLabel" name="lblTemplateImageStatus">
+              <property name="sizePolicy">
+               <sizepolicy hsizetype="Ignored" vsizetype="Preferred">
+                <horstretch>0</horstretch>
+                <verstretch>0</verstretch>
+               </sizepolicy>
+              </property>
               <property name="text">
                <string>选择图片后解析，选中 Tag 并添加到当前模板。</string>
               </property>

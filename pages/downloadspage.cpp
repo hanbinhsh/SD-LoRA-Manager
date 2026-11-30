@@ -1,4 +1,5 @@
 #include "utils/applanguage.h"
+#include "utils/elidedlabelhelper.h"
 #include "downloadspage.h"
 #include "ui_downloadspage.h"
 #include "styleconstants.h"
@@ -1019,8 +1020,7 @@ void DownloadsPage::updateSelectedMetadataIdentityLabel()
     const int row = ui->tableMetadataScan->currentRow();
     QTableWidgetItem *item = row >= 0 ? ui->tableMetadataScan->item(row, 1) : nullptr;
     if (!item) {
-        ui->lblMetadataSelectedIdentity->setText(AppText::tr("未选择模型"));
-        ui->lblMetadataSelectedIdentity->setToolTip(QString());
+        ElidedLabelHelper::setElidedText(ui->lblMetadataSelectedIdentity, AppText::tr("未选择模型"), Qt::ElideMiddle);
         return;
     }
 
@@ -1028,15 +1028,16 @@ void DownloadsPage::updateSelectedMetadataIdentityLabel()
     const QString versionId = item->data(RoleVersionIdText).toString().trimmed();
     const QString sha256 = item->data(RoleSha256).toString().trimmed();
     const QString shortSha = sha256.isEmpty() ? QStringLiteral("--") : sha256.left(12);
-    ui->lblMetadataSelectedIdentity->setText(AppText::tr("Model ID: %1 | Version ID: %2 | SHA256: %3")
-                                                 .arg(modelId.isEmpty() ? QStringLiteral("--") : modelId,
-                                                      versionId.isEmpty() ? QStringLiteral("--") : versionId,
-                                                      shortSha));
-    ui->lblMetadataSelectedIdentity->setToolTip(AppText::tr("模型路径: %1\nModel ID: %2\nVersion ID: %3\nSHA256: %4")
-                                                    .arg(item->data(RoleFilePath).toString(),
-                                                         modelId.isEmpty() ? QStringLiteral("--") : modelId,
-                                                         versionId.isEmpty() ? QStringLiteral("--") : versionId,
-                                                         sha256.isEmpty() ? QStringLiteral("--") : sha256));
+    const QString text = AppText::tr("Model ID: %1 | Version ID: %2 | SHA256: %3")
+                             .arg(modelId.isEmpty() ? QStringLiteral("--") : modelId,
+                                  versionId.isEmpty() ? QStringLiteral("--") : versionId,
+                                  shortSha);
+    const QString tooltip = AppText::tr("模型路径: %1\nModel ID: %2\nVersion ID: %3\nSHA256: %4")
+                                .arg(item->data(RoleFilePath).toString(),
+                                     modelId.isEmpty() ? QStringLiteral("--") : modelId,
+                                     versionId.isEmpty() ? QStringLiteral("--") : versionId,
+                                     sha256.isEmpty() ? QStringLiteral("--") : sha256);
+    ElidedLabelHelper::setElidedText(ui->lblMetadataSelectedIdentity, text, Qt::ElideMiddle, tooltip);
 }
 
 void DownloadsPage::setMetadataScanRunning(bool running)

@@ -123,6 +123,7 @@ private:
     void updateFolderExtFilterUi();
     void updateFolderSyncModeHint();
     void setFolderSyncUiBusy(bool busy);
+    void setFolderSyncSummary(const QString &text);
     void logFolderSyncMsg(const QString &msg);
     void enqueueFolderSyncLog(const QString &msg);
     void flushFolderSyncLogs();

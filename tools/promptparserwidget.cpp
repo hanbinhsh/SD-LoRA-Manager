@@ -1,5 +1,6 @@
 #include "utils/appconfigstore.h"
 #include "utils/applanguage.h"
+#include "utils/elidedlabelhelper.h"
 #include "promptparserwidget.h"
 #include "ui_promptparserwidget.h"
 #include "tagutils.h"
@@ -407,17 +408,17 @@ PromptParserWidget::PromptParserWidget(QWidget *parent)
         updateWd14MemoryLabel(result.totalMemory, result.availableMemory);
 
         if (!result.ok) {
-            ui->lblWd14Status->setText(result.error.isEmpty() ? AppText::tr("WD14 反推失败。") : result.error);
+            setWd14Status(result.error.isEmpty() ? AppText::tr("WD14 反推失败。") : result.error);
             return;
         }
 
         applyWd14Result(result, &m_activeWd14Settings);
-        ui->lblWd14Status->setText(AppText::tr("WD14 反推完成，共 %1 个标签。").arg(result.tags.size()));
+        setWd14Status(AppText::tr("WD14 反推完成，共 %1 个标签。").arg(result.tags.size()));
         appendWd14History(result, m_activeWd14Settings);
     });
     connect(wd14Process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError) {
         setWd14Running(false);
-        ui->lblWd14Status->setText(AppText::tr("WD14 Python 进程启动失败: ") + wd14Process->errorString());
+        setWd14Status(AppText::tr("WD14 Python 进程启动失败: ") + wd14Process->errorString());
     });
 
     m_wd14BatchProcess = new QProcess(this);
@@ -438,11 +439,11 @@ PromptParserWidget::PromptParserWidget(QWidget *parent)
         m_wd14BatchModel->notifyAll();
         setWd14BatchRunning(false);
         updateWd14BatchCounts();
-        if (m_wd14BatchStopRequested) ui->lblWd14BatchStatus->setText(AppText::tr("批量任务已停止，可继续失败/未完成项。"));
-        else if (!m_wd14BatchFatalError.isEmpty()) ui->lblWd14BatchStatus->setText(m_wd14BatchFatalError);
-        else if (exitCode != 0 && !stderrText.isEmpty()) ui->lblWd14BatchStatus->setText(stderrText.left(1000));
-        else if (exitCode != 0) ui->lblWd14BatchStatus->setText(AppText::tr("批量进程异常结束 (exit %1)。").arg(exitCode));
-        else ui->lblWd14BatchStatus->setText(AppText::tr("批量打标完成。"));
+        if (m_wd14BatchStopRequested) setWd14BatchStatus(AppText::tr("批量任务已停止，可继续失败/未完成项。"));
+        else if (!m_wd14BatchFatalError.isEmpty()) setWd14BatchStatus(m_wd14BatchFatalError);
+        else if (exitCode != 0 && !stderrText.isEmpty()) setWd14BatchStatus(stderrText.left(1000));
+        else if (exitCode != 0) setWd14BatchStatus(AppText::tr("批量进程异常结束 (exit %1)。").arg(exitCode));
+        else setWd14BatchStatus(AppText::tr("批量打标完成。"));
         if (!m_wd14BatchManifestPath.isEmpty()) QFile::remove(m_wd14BatchManifestPath);
         m_wd14BatchManifestPath.clear();
         m_wd14BatchFatalError.clear();
@@ -464,17 +465,17 @@ PromptParserWidget::PromptParserWidget(QWidget *parent)
             updateWd14BatchCounts();
         }
         setWd14BatchRunning(false);
-        ui->lblWd14BatchStatus->setText(message);
+        setWd14BatchStatus(message);
     });
 
     connect(ui->btnWd14Run, &QPushButton::clicked, this, &PromptParserWidget::runWd14Tagger);
     connect(ui->btnWd14Copy, &QPushButton::clicked, this, [this]() {
         if (wd14LastTagsText.trimmed().isEmpty()) {
-            ui->lblWd14Status->setText(AppText::tr("暂无可复制的 WD14 Tag。"));
+            setWd14Status(AppText::tr("暂无可复制的 WD14 Tag。"));
             return;
         }
         QApplication::clipboard()->setText(wd14LastTagsText);
-        ui->lblWd14Status->setText(AppText::tr("已复制 WD14 Tag。"));
+        setWd14Status(AppText::tr("已复制 WD14 Tag。"));
     });
     connect(ui->btnWd14BrowseModel, &QPushButton::clicked, this, &PromptParserWidget::browseWd14ModelPath);
     connect(ui->btnWd14BrowsePython, &QPushButton::clicked, this, &PromptParserWidget::browseWd14PythonPath);
@@ -747,7 +748,10 @@ void PromptParserWidget::updateImageLabelPreview(QLabel *label, const QString &f
         return;
     }
 
-    const QPixmap pixmap = QPixmap::fromImage(image).scaled(label->size(), Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    const QSize targetSize = label->contentsRect().size().isValid() && !label->contentsRect().size().isEmpty()
+        ? label->contentsRect().size()
+        : label->size();
+    const QPixmap pixmap = QPixmap::fromImage(image).scaled(targetSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
     label->setPixmap(pixmap);
     label->setText("");
 }
@@ -874,7 +878,7 @@ void PromptParserWidget::processImage(const QString &filePath)
 void PromptParserWidget::processCompareImage(bool imageA, const QString &filePath)
 {
     if (filePath.isEmpty() || !QFile::exists(filePath)) {
-        ui->lblCompareStatus->setText(imageA ? AppText::tr("图片 A 不存在。") : AppText::tr("图片 B 不存在。"));
+        setCompareStatus(imageA ? AppText::tr("图片 A 不存在。") : AppText::tr("图片 B 不存在。"));
         return;
     }
 
@@ -1034,11 +1038,11 @@ void PromptParserWidget::updateImageCompare()
     const bool hasA = compareMetaA.hasContent();
     const bool hasB = compareMetaB.hasContent();
     if (!hasA && !hasB) {
-        ui->lblCompareStatus->setText(AppText::tr("请选择两张包含元数据的图片。"));
+        setCompareStatus(AppText::tr("请选择两张包含元数据的图片。"));
     } else if (!hasA || !hasB) {
-        ui->lblCompareStatus->setText(hasA ? AppText::tr("图片 B 未解析到可用元数据。") : AppText::tr("图片 A 未解析到可用元数据。"));
+        setCompareStatus(hasA ? AppText::tr("图片 B 未解析到可用元数据。") : AppText::tr("图片 A 未解析到可用元数据。"));
     } else {
-        ui->lblCompareStatus->setText(AppText::tr("%1对比：仅 A %2 个，仅 B %3 个，共同 %4 个。")
+        setCompareStatus(AppText::tr("%1对比：仅 A %2 个，仅 B %3 个，共同 %4 个。")
             .arg(useNegative ? "负面 Tag " : "正面 Tag ")
             .arg(compareOnlyATags.size())
             .arg(compareOnlyBTags.size())
@@ -1049,7 +1053,7 @@ void PromptParserWidget::updateImageCompare()
 void PromptParserWidget::copyCompareTags(const QStringList &tags, const QString &label)
 {
     QApplication::clipboard()->setText(tags.join(", "));
-    ui->lblCompareStatus->setText(AppText::tr("已复制 %1：%2 个 Tag。").arg(label).arg(tags.size()));
+    setCompareStatus(AppText::tr("已复制 %1：%2 个 Tag。").arg(label).arg(tags.size()));
 }
 
 void PromptParserWidget::copyCompareAll()
@@ -1077,19 +1081,19 @@ void PromptParserWidget::copyCompareAll()
         if (a != b) lines << QString("%1: A=%2 | B=%3").arg(key, a, b);
     }
     QApplication::clipboard()->setText(lines.join("\n"));
-    ui->lblCompareStatus->setText(AppText::tr("已复制全部图片差异。"));
+    setCompareStatus(AppText::tr("已复制全部图片差异。"));
 }
 
 void PromptParserWidget::processWd14Image(const QString &filePath)
 {
     if (filePath.isEmpty() || !QFile::exists(filePath)) {
-        ui->lblWd14Status->setText(AppText::tr("图片不存在。"));
+        setWd14Status(AppText::tr("图片不存在。"));
         return;
     }
 
     wd14ImagePath = filePath;
     updateWd14ImagePreview(filePath);
-    ui->lblWd14Status->setText(AppText::tr("已选择图片: ") + QFileInfo(filePath).fileName());
+    setWd14Status(AppText::tr("已选择图片: ") + QFileInfo(filePath).fileName());
 }
 
 void PromptParserWidget::loadWd14Settings()
@@ -1252,7 +1256,7 @@ void PromptParserWidget::saveWd14Preset()
     QSaveFile file(QDir(wd14PresetDirectory()).filePath(presetName));
     const QByteArray payload = QJsonDocument(preset).toJson(QJsonDocument::Indented);
     if (!file.open(QIODevice::WriteOnly) || file.write(payload) != payload.size() || !file.commit()) {
-        ui->lblWd14Status->setText(AppText::tr("预设保存失败。"));
+        setWd14Status(AppText::tr("预设保存失败。"));
         return;
     }
     if (ui->comboWd14Preset->findText(presetName) < 0) {
@@ -1260,21 +1264,21 @@ void PromptParserWidget::saveWd14Preset()
     }
     ui->comboWd14Preset->setCurrentText(presetName);
     saveWd14Settings();
-    ui->lblWd14Status->setText(AppText::tr("已保存预设: ") + presetName);
+    setWd14Status(AppText::tr("已保存预设: ") + presetName);
 }
 
 void PromptParserWidget::deleteWd14Preset()
 {
     QString presetName = ui->comboWd14Preset->currentText().trimmed();
     if (presetName.isEmpty()) {
-        ui->lblWd14Status->setText(AppText::tr("没有可删除的预设。"));
+        setWd14Status(AppText::tr("没有可删除的预设。"));
         return;
     }
     if (!presetName.endsWith(".json", Qt::CaseInsensitive)) presetName += ".json";
 
     const QString presetPath = QDir(wd14PresetDirectory()).filePath(presetName);
     if (!QFile::exists(presetPath)) {
-        ui->lblWd14Status->setText(AppText::tr("预设文件不存在: ") + presetName);
+        setWd14Status(AppText::tr("预设文件不存在: ") + presetName);
         return;
     }
 
@@ -1287,7 +1291,7 @@ void PromptParserWidget::deleteWd14Preset()
     if (reply != QMessageBox::Yes) return;
 
     if (!QFile::remove(presetPath)) {
-        ui->lblWd14Status->setText(AppText::tr("预设删除失败: ") + presetName);
+        setWd14Status(AppText::tr("预设删除失败: ") + presetName);
         return;
     }
 
@@ -1306,7 +1310,7 @@ void PromptParserWidget::deleteWd14Preset()
     } else {
         saveWd14Settings();
     }
-    ui->lblWd14Status->setText(AppText::tr("已删除预设: ") + presetName);
+    setWd14Status(AppText::tr("已删除预设: ") + presetName);
 }
 
 void PromptParserWidget::loadWd14Preset(const QString &presetName)
@@ -1334,7 +1338,7 @@ bool PromptParserWidget::applyWd14Preset(const QString &presetName, bool persist
     ui->chkWd14ReplaceUnderscore->setChecked(preset.value("replace_underscore").toBool(true));
     ui->chkWd14EscapeBrackets->setChecked(preset.value("escape_brackets").toBool(false));
     if (persistActivePreset) saveWd14Settings();
-    ui->lblWd14Status->setText(AppText::tr("已加载预设: ") + presetName);
+    setWd14Status(AppText::tr("已加载预设: ") + presetName);
     return true;
 }
 
@@ -1386,12 +1390,12 @@ void PromptParserWidget::copySelectedWd14Tags()
     }
 
     if (tags.isEmpty()) {
-        ui->lblWd14Status->setText(AppText::tr("请先选择需要复制的 WD14 Tag。"));
+        setWd14Status(AppText::tr("请先选择需要复制的 WD14 Tag。"));
         return;
     }
 
     QApplication::clipboard()->setText(tags.join(", "));
-    ui->lblWd14Status->setText(AppText::tr("已复制 %1 个 WD14 Tag。").arg(tags.size()));
+    setWd14Status(AppText::tr("已复制 %1 个 WD14 Tag。").arg(tags.size()));
 }
 
 void PromptParserWidget::showWd14TagContextMenu(const QPoint &pos)
@@ -1454,24 +1458,24 @@ void PromptParserWidget::runWd14Tagger()
 {
     if (wd14Process->state() != QProcess::NotRunning) return;
     if (m_wd14BatchProcess && m_wd14BatchProcess->state() != QProcess::NotRunning) {
-        ui->lblWd14Status->setText(AppText::tr("批量 WD14 正在运行，请先停止或等待完成。"));
+        setWd14Status(AppText::tr("批量 WD14 正在运行，请先停止或等待完成。"));
         return;
     }
     loadWd14TagUsageCounts();
     if (wd14ImagePath.isEmpty() || !QFile::exists(wd14ImagePath)) {
-        ui->lblWd14Status->setText(AppText::tr("请先选择需要反推的图片。"));
+        setWd14Status(AppText::tr("请先选择需要反推的图片。"));
         return;
     }
 
     const QString modelDir = ui->editWd14ModelPath->text().trimmed();
     if (modelDir.isEmpty()) {
-        ui->lblWd14Status->setText(AppText::tr("请先选择 WD14 模型目录。"));
+        setWd14Status(AppText::tr("请先选择 WD14 模型目录。"));
         return;
     }
 
     const QString scriptPath = selectedWd14ScriptPath();
     if (!QFile::exists(scriptPath)) {
-        ui->lblWd14Status->setText(AppText::tr("未找到 WD14 脚本: ") + scriptPath);
+        setWd14Status(AppText::tr("未找到 WD14 脚本: ") + scriptPath);
         return;
     }
 
@@ -1484,7 +1488,7 @@ void PromptParserWidget::runWd14Tagger()
     saveWd14Settings();
     m_activeWd14Settings = currentWd14Settings();
     setWd14Running(true);
-    ui->lblWd14Status->setText(AppText::tr("WD14 Python 反推运行中..."));
+    setWd14Status(AppText::tr("WD14 Python 反推运行中..."));
     ui->lblWd14Elapsed->setText(AppText::tr("用时: 计算中..."));
     wd14Process->start(selectedPythonPath(), args);
 }
@@ -1711,7 +1715,7 @@ QString PromptParserWidget::wd14HistoryPath() const
 void PromptParserWidget::loadWd14History()
 {
     if (m_wd14HistoryLoaded || m_wd14HistoryWatcher) return;
-    ui->lblWd14HistoryStatus->setText(AppText::tr("正在加载 WD14 反推历史..."));
+    setWd14HistoryStatus(AppText::tr("正在加载 WD14 反推历史..."));
     m_wd14HistoryWatcher = new QFutureWatcher<QVector<Wd14HistoryEntry>>(this);
     connect(m_wd14HistoryWatcher, &QFutureWatcher<QVector<Wd14HistoryEntry>>::finished, this, [this]() {
         if (!m_wd14HistoryWatcher) return;
@@ -1749,7 +1753,7 @@ void PromptParserWidget::appendWd14History(const Wd14InferenceResult &result,
 
     QFile file(wd14HistoryPath());
     if (!file.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text)) {
-        ui->lblWd14Status->setText(AppText::tr("WD14 反推完成，但历史记录保存失败: ") + file.errorString());
+        setWd14Status(AppText::tr("WD14 反推完成，但历史记录保存失败: ") + file.errorString());
         return;
     }
     file.write(QJsonDocument(wd14HistoryEntryToJson(entry)).toJson(QJsonDocument::Compact));
@@ -1792,7 +1796,7 @@ void PromptParserWidget::updateWd14HistoryActions()
     ui->btnWd14HistoryDelete->setEnabled(selectedCount > 0);
     ui->btnWd14HistoryClear->setEnabled(totalCount > 0);
     if (!m_wd14HistoryLoaded && m_wd14HistoryWatcher) return;
-    ui->lblWd14HistoryStatus->setText(totalCount == 0
+    setWd14HistoryStatus(totalCount == 0
         ? AppText::tr("暂无 WD14 反推历史。")
         : AppText::tr("显示 %1 / %2 条历史，已选择 %3 条。").arg(visibleCount).arg(totalCount).arg(selectedCount));
 }
@@ -1804,7 +1808,7 @@ void PromptParserWidget::previewWd14HistoryEntry(const QModelIndex &index)
     applyWd14Result(entry->result, &entry->settings);
     ui->lblWd14Elapsed->setText(AppText::tr("用时: %1 sec.").arg(entry->result.elapsedSec, 0, 'f', 2));
     updateWd14MemoryLabel(entry->result.totalMemory, entry->result.availableMemory);
-    ui->lblWd14Status->setText(AppText::tr("正在预览 %1 的历史结果。").arg(QFileInfo(entry->imagePath).fileName()));
+    setWd14Status(AppText::tr("正在预览 %1 的历史结果。").arg(QFileInfo(entry->imagePath).fileName()));
     updateWd14HistoryActions();
 }
 
@@ -1818,12 +1822,12 @@ void PromptParserWidget::restoreWd14HistoryEntry()
     if (QFile::exists(entry->imagePath)) {
         wd14ImagePath = entry->imagePath;
         updateWd14ImagePreview(entry->imagePath);
-        ui->lblWd14Status->setText(AppText::tr("已恢复历史结果，不会重新运行反推。"));
+        setWd14Status(AppText::tr("已恢复历史结果，不会重新运行反推。"));
     } else {
         wd14ImagePath.clear();
         ui->lblWd14Image->clear();
         ui->lblWd14Image->setText(AppText::tr("历史图片已移动或删除\n请重新选择图片"));
-        ui->lblWd14Status->setText(AppText::tr("已恢复历史结果，但原图片不存在。"));
+        setWd14Status(AppText::tr("已恢复历史结果，但原图片不存在。"));
     }
     ui->tabWd14Left->setCurrentWidget(ui->tabWd14Image);
 }
@@ -1855,7 +1859,7 @@ void PromptParserWidget::applyWd14HistorySettings()
         ui->comboWd14Preset->setCurrentIndex(presetIndex);
     }
     saveWd14Settings();
-    ui->lblWd14HistoryStatus->setText(AppText::tr("已应用该历史记录的模型与反推设置。"));
+    setWd14HistoryStatus(AppText::tr("已应用该历史记录的模型与反推设置。"));
 }
 
 void PromptParserWidget::deleteSelectedWd14History()
@@ -1904,12 +1908,12 @@ void PromptParserWidget::scanWd14BatchFolder()
     if (m_wd14BatchScanWatcher || m_wd14BatchProcess->state() != QProcess::NotRunning) return;
     const QString folder = ui->editWd14BatchFolder->text().trimmed();
     if (!QDir(folder).exists()) {
-        ui->lblWd14BatchStatus->setText(AppText::tr("请选择有效的图片文件夹。"));
+        setWd14BatchStatus(AppText::tr("请选择有效的图片文件夹。"));
         return;
     }
     ui->btnWd14BatchScan->setEnabled(false);
     ui->btnWd14BatchStart->setEnabled(false);
-    ui->lblWd14BatchStatus->setText(AppText::tr("正在后台扫描图片..."));
+    setWd14BatchStatus(AppText::tr("正在后台扫描图片..."));
     const bool recursive = ui->chkWd14BatchRecursive->isChecked();
     m_wd14BatchScanWatcher = new QFutureWatcher<QVector<Wd14BatchItem>>(this);
     setWd14BatchRunning(false);
@@ -1921,7 +1925,7 @@ void PromptParserWidget::scanWd14BatchFolder()
         applyWd14BatchExistingPolicy();
         setWd14BatchRunning(false);
         updateWd14BatchCounts();
-        ui->lblWd14BatchStatus->setText(AppText::tr("扫描完成，共找到 %1 张图片。").arg(m_wd14BatchModel->rowCount()));
+        setWd14BatchStatus(AppText::tr("扫描完成，共找到 %1 张图片。").arg(m_wd14BatchModel->rowCount()));
     });
     m_wd14BatchScanWatcher->setFuture(QtConcurrent::run([folder, recursive]() {
         return ::scanWd14BatchFolder(folder, recursive);
@@ -1948,21 +1952,21 @@ void PromptParserWidget::applyWd14BatchExistingPolicy()
 void PromptParserWidget::startWd14Batch(bool retryOnly)
 {
     if (m_wd14BatchProcess->state() != QProcess::NotRunning || wd14Process->state() != QProcess::NotRunning) {
-        ui->lblWd14BatchStatus->setText(AppText::tr("单图或批量 WD14 正在运行，请等待或先停止。"));
+        setWd14BatchStatus(AppText::tr("单图或批量 WD14 正在运行，请等待或先停止。"));
         return;
     }
     if (m_wd14BatchModel->items().isEmpty()) {
-        ui->lblWd14BatchStatus->setText(AppText::tr("请先扫描图片文件夹。"));
+        setWd14BatchStatus(AppText::tr("请先扫描图片文件夹。"));
         return;
     }
     const QString modelDir = ui->editWd14ModelPath->text().trimmed();
     const QString scriptPath = selectedWd14ScriptPath();
     if (modelDir.isEmpty() || !QFile::exists(QDir(modelDir).filePath("model.onnx"))) {
-        ui->lblWd14BatchStatus->setText(AppText::tr("请先在 WD14 设置中选择有效模型目录。"));
+        setWd14BatchStatus(AppText::tr("请先在 WD14 设置中选择有效模型目录。"));
         return;
     }
     if (!QFile::exists(scriptPath)) {
-        ui->lblWd14BatchStatus->setText(AppText::tr("未找到 WD14 脚本: ") + scriptPath);
+        setWd14BatchStatus(AppText::tr("未找到 WD14 脚本: ") + scriptPath);
         return;
     }
 
@@ -1983,7 +1987,7 @@ void PromptParserWidget::startWd14Batch(bool retryOnly)
         }
     }
     if (paths.isEmpty()) {
-        ui->lblWd14BatchStatus->setText(AppText::tr("没有需要处理的图片。"));
+        setWd14BatchStatus(AppText::tr("没有需要处理的图片。"));
         updateWd14BatchCounts();
         return;
     }
@@ -1991,7 +1995,7 @@ void PromptParserWidget::startWd14Batch(bool retryOnly)
     QTemporaryFile manifest(QDir::tempPath() + "/sdlm_wd14_batch_XXXXXX.txt");
     manifest.setAutoRemove(false);
     if (!manifest.open()) {
-        ui->lblWd14BatchStatus->setText(AppText::tr("无法创建批量图片清单: ") + manifest.errorString());
+        setWd14BatchStatus(AppText::tr("无法创建批量图片清单: ") + manifest.errorString());
         return;
     }
     for (const QString &path : paths) {
@@ -2011,7 +2015,7 @@ void PromptParserWidget::startWd14Batch(bool retryOnly)
     setWd14BatchRunning(true);
     m_wd14BatchModel->notifyAll();
     updateWd14BatchCounts();
-    ui->lblWd14BatchStatus->setText(AppText::tr("正在启动批量打标，共 %1 张图片...").arg(paths.size()));
+    setWd14BatchStatus(AppText::tr("正在启动批量打标，共 %1 张图片...").arg(paths.size()));
     QStringList arguments;
     arguments << scriptPath
               << "--manifest" << m_wd14BatchManifestPath
@@ -2024,7 +2028,7 @@ void PromptParserWidget::stopWd14Batch()
 {
     if (m_wd14BatchProcess->state() == QProcess::NotRunning) return;
     m_wd14BatchStopRequested = true;
-    ui->lblWd14BatchStatus->setText(AppText::tr("正在停止批量任务..."));
+    setWd14BatchStatus(AppText::tr("正在停止批量任务..."));
     m_wd14BatchProcess->kill();
 }
 
@@ -2035,7 +2039,7 @@ void PromptParserWidget::clearWd14Batch()
     ui->listWd14Batch->setCurrentIndex(QModelIndex());
     updateWd14BatchCounts();
     updateWd14BatchSelection();
-    ui->lblWd14BatchStatus->setText(AppText::tr("任务列表已清空。"));
+    setWd14BatchStatus(AppText::tr("任务列表已清空。"));
 }
 
 void PromptParserWidget::setWd14BatchRunning(bool running)
@@ -2067,12 +2071,31 @@ void PromptParserWidget::setWd14BatchRunning(bool running)
     ui->btnWd14Run->setEnabled(!running && wd14Process->state() == QProcess::NotRunning);
 }
 
+void PromptParserWidget::setWd14Status(const QString &text)
+{
+    ElidedLabelHelper::setElidedText(ui->lblWd14Status, text, Qt::ElideMiddle);
+}
+
+void PromptParserWidget::setWd14HistoryStatus(const QString &text)
+{
+    ElidedLabelHelper::setElidedText(ui->lblWd14HistoryStatus, text, Qt::ElideRight);
+}
+
+void PromptParserWidget::setWd14BatchStatus(const QString &text)
+{
+    ElidedLabelHelper::setElidedText(ui->lblWd14BatchStatus, text, Qt::ElideMiddle);
+}
+
+void PromptParserWidget::setCompareStatus(const QString &text)
+{
+    ElidedLabelHelper::setElidedText(ui->lblCompareStatus, text, Qt::ElideRight);
+}
+
 void PromptParserWidget::updateWd14BatchSettingsSummary()
 {
     const Wd14RenderSettings settings = currentWd14Settings();
     const QString model = QFileInfo(settings.modelDir).fileName();
-    ui->lblWd14BatchSettingsSummary->setText(
-        AppText::tr("模型: %1 | 预设: %2 | 阈值: %3 | 附加: %4 | 排除: %5 | %6 / %7 / %8 / %9")
+    const QString summary = AppText::tr("模型: %1 | 预设: %2 | 阈值: %3 | 附加: %4 | 排除: %5 | %6 / %7 / %8 / %9")
             .arg(model.isEmpty() ? "未设置" : model,
                  settings.presetName.isEmpty() ? "-" : settings.presetName)
             .arg(settings.threshold, 0, 'f', 2)
@@ -2081,8 +2104,11 @@ void PromptParserWidget::updateWd14BatchSettingsSummary()
             .arg(settings.sortAlphabetically ? "字母排序" : "置信度顺序")
             .arg(settings.includeConfidence ? "包含置信度" : "仅标签")
             .arg(settings.replaceUnderscore ? "空格化" : "保留下划线")
-            .arg(settings.escapeBrackets ? "括号转义" : "括号原样"));
-    ui->lblWd14BatchSettingsSummary->setToolTip(settings.modelDir);
+            .arg(settings.escapeBrackets ? "括号转义" : "括号原样");
+    const QString tooltip = settings.modelDir.isEmpty()
+        ? summary
+        : summary + QStringLiteral("\n") + settings.modelDir;
+    ElidedLabelHelper::setElidedText(ui->lblWd14BatchSettingsSummary, summary, Qt::ElideRight, tooltip);
 }
 
 void PromptParserWidget::updateWd14BatchCaptionPreview()
@@ -2116,11 +2142,11 @@ void PromptParserWidget::updateWd14BatchSelection()
     ui->btnWd14BatchOpenImage->setEnabled(item != nullptr);
     ui->btnWd14BatchOpenTxt->setEnabled(item != nullptr);
     if (!item) {
-        ui->lblWd14BatchSelectedPath->setText(AppText::tr("未选择任务"));
+        ElidedLabelHelper::setElidedText(ui->lblWd14BatchSelectedPath, AppText::tr("未选择任务"), Qt::ElideMiddle);
         ui->textWd14BatchSelectedTags->clear();
         return;
     }
-    ui->lblWd14BatchSelectedPath->setText(item->imagePath + "\n" + item->txtPath);
+    ElidedLabelHelper::setElidedText(ui->lblWd14BatchSelectedPath, item->imagePath + "\n" + item->txtPath, Qt::ElideMiddle);
     ui->textWd14BatchSelectedTags->setPlainText(item->error.isEmpty() ? item->finalTags : item->error);
 }
 
@@ -2236,16 +2262,16 @@ void PromptParserWidget::processWd14BatchEvent(const QJsonObject &event)
             if (item.status == Wd14BatchStatus::Waiting) item.status = Wd14BatchStatus::Running;
         }
         m_wd14BatchModel->notifyAll();
-        ui->lblWd14BatchStatus->setText(AppText::tr("模型已加载，正在处理 %1 张图片...").arg(event.value("total").toInt()));
+        setWd14BatchStatus(AppText::tr("模型已加载，正在处理 %1 张图片...").arg(event.value("total").toInt()));
         return;
     }
     if (type == "fatal") {
         m_wd14BatchFatalError = event.value("error").toString("WD14 批量初始化失败。");
-        ui->lblWd14BatchStatus->setText(m_wd14BatchFatalError);
+        setWd14BatchStatus(m_wd14BatchFatalError);
         return;
     }
     if (type == "done") {
-        ui->lblWd14BatchStatus->setText(AppText::tr("Python 推理完成，正在整理结果..."));
+        setWd14BatchStatus(AppText::tr("Python 推理完成，正在整理结果..."));
         return;
     }
     if (type != "item") return;

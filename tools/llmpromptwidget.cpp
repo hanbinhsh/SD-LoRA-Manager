@@ -1,5 +1,6 @@
 #include "utils/appconfigstore.h"
 #include "utils/applanguage.h"
+#include "utils/elidedlabelhelper.h"
 #include "llmpromptwidget.h"
 #include "ui_llmpromptwidget.h"
 #include "styleconstants.h"
@@ -802,9 +803,13 @@ void LlmPromptWidget::updateChatView(bool scrollToBottom)
     if (ui->tabMain->currentWidget() != ui->pageChat) {
         m_chatViewDirty = true;
         const ChatSession *session = activeChatSession();
-        ui->lblChatTitle->setText(session ? session->title : AppText::tr("未选择对话"));
-        ui->lblChatModelInfo->setText(session ? AppText::tr("模型：%1").arg(session->modelName.isEmpty() ? "未设置" : session->modelName)
-                                             : AppText::tr("模型：未设置"));
+        ElidedLabelHelper::setElidedText(
+            ui->lblChatTitle, session ? session->title : AppText::tr("未选择对话"), Qt::ElideRight);
+        ElidedLabelHelper::setElidedText(
+            ui->lblChatModelInfo,
+            session ? AppText::tr("模型：%1").arg(session->modelName.isEmpty() ? "未设置" : session->modelName)
+                    : AppText::tr("模型：未设置"),
+            Qt::ElideMiddle);
         updateChatButtons();
         return;
     }
@@ -820,15 +825,18 @@ void LlmPromptWidget::updateChatView(bool scrollToBottom)
 
     const ChatSession *session = activeChatSession();
     if (!session) {
-        ui->lblChatTitle->setText(AppText::tr("未选择对话"));
-        ui->lblChatModelInfo->setText(AppText::tr("模型：未设置"));
+        ElidedLabelHelper::setElidedText(ui->lblChatTitle, AppText::tr("未选择对话"), Qt::ElideRight);
+        ElidedLabelHelper::setElidedText(ui->lblChatModelInfo, AppText::tr("模型：未设置"), Qt::ElideMiddle);
         ui->listChatMessages->setUpdatesEnabled(true);
         updateChatButtons();
         return;
     }
 
-    ui->lblChatTitle->setText(session->title);
-    ui->lblChatModelInfo->setText(AppText::tr("模型：%1").arg(session->modelName.isEmpty() ? "未设置" : session->modelName));
+    ElidedLabelHelper::setElidedText(ui->lblChatTitle, session->title, Qt::ElideRight);
+    ElidedLabelHelper::setElidedText(
+        ui->lblChatModelInfo,
+        AppText::tr("模型：%1").arg(session->modelName.isEmpty() ? "未设置" : session->modelName),
+        Qt::ElideMiddle);
 
     const int viewportWidth = qMax(320, ui->listChatMessages->viewport()->width());
     const int rowWidth = qMax(260, viewportWidth - 8);
@@ -1147,7 +1155,7 @@ void LlmPromptWidget::updateChatButtons()
 void LlmPromptWidget::updateChatImageInfoLabel()
 {
     if (m_pendingChatImagePaths.isEmpty()) {
-        ui->lblChatImageInfo->setText(AppText::tr("图片：未选择"));
+        ElidedLabelHelper::setElidedText(ui->lblChatImageInfo, AppText::tr("图片：未选择"), Qt::ElideRight);
         return;
     }
     QStringList names;
@@ -1155,15 +1163,17 @@ void LlmPromptWidget::updateChatImageInfoLabel()
         names.append(QFileInfo(path).fileName());
         if (names.size() >= 3) break;
     }
-    ui->lblChatImageInfo->setText(AppText::tr("图片：%1 张（%2%3）")
-                                      .arg(m_pendingChatImagePaths.size())
-                                      .arg(names.join(", "))
-                                      .arg(m_pendingChatImagePaths.size() > 3 ? " ..." : ""));
+    const QString summary = AppText::tr("图片：%1 张（%2%3）")
+                                .arg(m_pendingChatImagePaths.size())
+                                .arg(names.join(", "))
+                                .arg(m_pendingChatImagePaths.size() > 3 ? " ..." : "");
+    ElidedLabelHelper::setElidedText(
+        ui->lblChatImageInfo, summary, Qt::ElideMiddle, m_pendingChatImagePaths.join('\n'));
 }
 
 void LlmPromptWidget::updateChatStatus(const QString &text, bool isError)
 {
-    ui->lblChatStatus->setText(text);
+    ElidedLabelHelper::setElidedText(ui->lblChatStatus, text, Qt::ElideRight);
     ui->lblChatStatus->setStyleSheet(AppStyle::chatStatusStyle(isError));
 }
 
