@@ -3687,6 +3687,10 @@
     "zh_CN": "更新检查完成，共 %1 个模型。",
     "en_US": "Update check complete: %1 models."
   },
+  "更新详情 / Release notes": {
+    "zh_CN": "更新详情",
+    "en_US": "Release notes"
+  },
   "更新选中元信息": {
     "zh_CN": "更新选中元信息",
     "en_US": "Update selected metadata"

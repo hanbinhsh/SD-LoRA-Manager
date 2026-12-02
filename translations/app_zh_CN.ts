@@ -3760,6 +3760,10 @@ Hash: ...</source>
       <translation>更新检查完成，共 %1 个模型。</translation>
     </message>
     <message>
+      <source>更新详情 / Release notes</source>
+      <translation>更新详情</translation>
+    </message>
+    <message>
       <source>更新选中元信息</source>
       <translation>更新选中元信息</translation>
     </message>

@@ -3760,6 +3760,10 @@ Continue?</translation>
       <translation>Update check complete: %1 models.</translation>
     </message>
     <message>
+      <source>更新详情 / Release notes</source>
+      <translation>Release notes</translation>
+    </message>
+    <message>
       <source>更新选中元信息</source>
       <translation>Update selected metadata</translation>
     </message>

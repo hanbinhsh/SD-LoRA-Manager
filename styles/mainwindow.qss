@@ -884,7 +884,7 @@ QLabel#lblAboutVersion { font-size: 16px; color: @mutedText2; font-weight: bold;
 QLabel#lblAboutDesc { font-size: 14px; line-height: 1.5; color: @subtleText; margin: 20px 0; }
 QLabel#lblAboutLink a { color: @accentBlue; text-decoration: none; font-weight: bold; }
 QLabel#lblAboutLink a:hover { text-decoration: underline; }
-QPushButton#btnCheckUpdate {
+QWidget#AboutPage QPushButton {
     background-color: @buttonBg;
     color: @onButtonText;
     border-radius: 4px;
@@ -893,6 +893,6 @@ QPushButton#btnCheckUpdate {
     padding: 10px 20px;
     border: 1px solid @groupBorder;
 }
-QPushButton#btnCheckUpdate:hover { background-color: @selectionBg; border: 1px solid @accentBlue; }
-QPushButton#btnCheckUpdate:pressed { background-color: @accentBlue; color: @onAccentText; }
+QWidget#AboutPage QPushButton:hover { background-color: @selectionBg; border: 1px solid @accentBlue; }
+QWidget#AboutPage QPushButton:pressed { background-color: @accentBlue; color: @onAccentText; }
 QLabel#lblCopyright { color: #555; font-size: 12px; margin-top: 20px; }
