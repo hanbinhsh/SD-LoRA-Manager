@@ -1055,6 +1055,11 @@ Click or Drag Image Here</string>
             </widget>
            </item>
            <item>
+            <widget class="QLabel" name="lblWd14UsageLoading">
+             <property name="visible"><bool>false</bool></property>
+            </widget>
+           </item>
+           <item>
             <widget class="QTreeWidget" name="treeWd14Tags">
              <column>
               <property name="text">

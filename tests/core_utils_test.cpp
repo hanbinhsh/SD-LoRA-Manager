@@ -27,6 +27,7 @@
 #include <QCoreApplication>
 #include <QDebug>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QImage>
 #include <QJsonDocument>
@@ -146,6 +147,17 @@ void testMetadata(const QTemporaryDir &dir)
               QStringList{QStringLiteral("sex")}),
           "plain word rule respects word boundary");
 
+    using GalleryMetadata::RuleMatch;
+    const auto matchesRule = [](QString prompt, RuleMatch mode) {
+        return GalleryMetadata::matchesPositivePromptNsfwRules(prompt, {}, {"cat"}, mode);
+    };
+    check(matchesRule("(CAT:1.2), dog", RuleMatch::Exact), "exact rule matches a weighted tag");
+    check(!matchesRule("black_cat", RuleMatch::Exact), "exact rule rejects a partial tag");
+    check(matchesRule("black_cat", RuleMatch::Word), "word rule treats underscore as space");
+    check(!matchesRule("cathedral", RuleMatch::Word), "word rule rejects partial words");
+    check(matchesRule("cathedral", RuleMatch::Contains), "contains rule matches partial words");
+    check(!matchesRule("<lora:cathedral:1>", RuleMatch::Contains), "contains ignores LoRA names");
+
     const QStringList splitParams = GalleryMetadata::splitParameterLines(
         QStringLiteral("Steps: 20, Lora hashes: \"a: 1111, b: 2222\", Model: base\nCFG scale: 7"));
     check(splitParams == QStringList({
@@ -206,12 +218,23 @@ void testMatcher(const QTemporaryDir &dir)
     check(matches(noHash, imageUsage(baseImage), {1, false}), "hash-preferred mode falls back when target has no hash");
     check(!matches(noHash, imageUsage(baseImage), {2, false}), "strict hash does not fall back for missing target hash");
 
-    QMap<QString, UserImageInfo> cache{{"a", a1111}, {"b", comfy}, {"c", baseImage}};
+    const ModelUsageInput collision{dir.filePath("collision.pt"), "InternalArtist", "LoRA", "", "abcdef999999"};
+    const ModelUsageInput shortHash{dir.filePath("short.pt"), "other", "LoRA", "", "abcdef"};
+    const ModelUsageInput bare{dir.filePath("bare.ckpt"), "bare", "Checkpoint", "", ""};
+    const QList<ModelUsageInput> inputs{input, checkpoint, collision, shortHash, bare};
+    UserImageInfo multiple;
+    multiple.parsedModelsReady = true;
+    multiple.isComfy = true;
+    multiple.lastModified = 400;
+    multiple.parsedLoras = {{"artist_style.v1", "abcdef1234567890", "1"},
+                            {"InternalArtist", "abcdef123456", "0.5"}};
+    multiple.checkpointName = "base";
+    const QMap<QString, UserImageInfo> cache{{"a", a1111}, {"b", comfy}, {"c", baseImage}, {"d", multiple}};
     for (int mode = 0; mode <= 2; ++mode) {
         for (const bool fallback : {false, true}) {
-            const auto stats = calculateUsage({input, checkpoint}, cache, mode, fallback);
-            for (int i = 0; i < 2; ++i) {
-                const auto target = i == 0 ? candidate : base;
+            const auto stats = calculateUsage(inputs, cache, mode, fallback);
+            for (int i = 0; i < inputs.size(); ++i) {
+                const auto target = buildCandidate(inputs[i]);
                 int count = 0;
                 qint64 lastUsed = 0;
                 for (const auto &image : cache) {
@@ -220,11 +243,47 @@ void testMatcher(const QTemporaryDir &dir)
                         lastUsed = qMax(lastUsed, image.lastModified);
                     }
                 }
-                check(stats[i].usageCount == count && stats[i].lastUsed == lastUsed,
+                check(stats[i].filePath == inputs[i].filePath && stats[i].usageCount == count && stats[i].lastUsed == lastUsed,
                       "usage counts and gallery predicate agree in every mode");
             }
         }
     }
+    int polls = 0;
+    check(calculateUsage(inputs, cache, 1, true, [&] { return ++polls > inputs.size() + 1; }).isEmpty(),
+          "superseded calculation stops without publishing partial counts");
+
+    QList<ModelUsageInput> manyModels;
+    QMap<QString, UserImageInfo> manyImages;
+    for (int i = 0; i < 512; ++i) {
+        const QString name = QString("base%1").arg(i);
+        manyModels.append({dir.filePath(name + ".ckpt"), name, "Checkpoint", {}, {}});
+    }
+    for (int i = 0; i < 4096; ++i) {
+        UserImageInfo image;
+        image.parsedModelsReady = true;
+        image.lastModified = i + 1;
+        image.checkpointName = manyModels.at(i % manyModels.size()).baseName;
+        manyImages.insert(QString::number(i), image);
+    }
+    QElapsedTimer timer;
+    timer.start();
+    const auto indexed = calculateUsage(manyModels, manyImages, 0, true);
+    const auto indexedMs = timer.restart();
+    QList<CachedImageUsageInfo> images;
+    for (const auto &img : std::as_const(manyImages)) images.append(imageUsage(img));
+    for (int i = 0; i < manyModels.size(); ++i) {
+        const auto model = buildCandidate(manyModels.at(i), false);
+        int count = 0;
+        qint64 latest = 0;
+        for (const auto &img : std::as_const(images)) {
+            if (!matches(model, img, {0, true})) continue;
+            ++count;
+            latest = qMax(latest, img.lastModified);
+        }
+        check(count == 8 && indexed[i].usageCount == count && indexed[i].lastUsed == latest,
+              "sparse library stats agree with exhaustive lookup");
+    }
+    qInfo() << "Usage matching (512 models, 4096 images), indexed / exhaustive ms:" << indexedMs << timer.elapsed();
 }
 
 void testScanner(const QTemporaryDir &dir)
@@ -812,6 +871,16 @@ void testInspection(const QTemporaryDir &dir)
     item.syncFailure = "failed";
     check(MetadataInspection::scan({item}).first().category == "failed", "failure cache classification");
     check(!MetadataInspection::healthCheck({item}).isEmpty(), "health check reuses metadata scan");
+    QVector<int> counts;
+    auto record = [&](int done, int total) {
+        check(total == 2, "inspection progress includes failed models in the total");
+        counts.append(done);
+    };
+    MetadataInspection::scan({item, {}}, record);
+    check(counts == QVector<int>{0, 1, 2}, "scan counts missing and failed models exactly once");
+    counts.clear();
+    MetadataInspection::healthCheck({item, {}}, record);
+    check(counts == QVector<int>{0, 1, 2}, "health progress reaches the same total");
 
     // ModelUserDataStore persistence round-trips
     const QString colPath = dir.filePath("store/collections.json");

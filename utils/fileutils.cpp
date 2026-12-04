@@ -27,7 +27,7 @@ QString uniqueFilePath(const QString &dirPath, const QString &fileName)
     return QFileInfo(candidate).absoluteFilePath();
 }
 
-QString calculateSha256Hex(const QString &filePath, bool uppercase)
+QString calculateSha256Hex(const QString &filePath, bool uppercase, const std::function<void(qint64, qint64)> &progress)
 {
     QFile file(filePath);
     if (!file.open(QIODevice::ReadOnly)) return QString();
@@ -37,6 +37,7 @@ QString calculateSha256Hex(const QString &filePath, bool uppercase)
     QByteArray buffer;
     buffer.resize(bufferSize);
 
+    const qint64 total = progress ? file.size() : 0;
     while (!file.atEnd()) {
         const qint64 size = file.read(buffer.data(), buffer.size());
         if (size < 0) return QString();
@@ -45,6 +46,7 @@ QString calculateSha256Hex(const QString &filePath, bool uppercase)
             break;
         }
         hash.addData(buffer.constData(), size);
+        if (progress) progress(file.pos(), total);
     }
 
     if (file.error() != QFileDevice::NoError) return QString();

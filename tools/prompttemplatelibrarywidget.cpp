@@ -1,6 +1,7 @@
 #include "utils/appconfigstore.h"
 #include "utils/applanguage.h"
 #include "prompttemplatelibrarywidget.h"
+#include "utils/taskprogress.h"
 #include "tableviewstylehelper.h"
 #include "ui_prompttemplatelibrarywidget.h"
 
@@ -49,6 +50,7 @@
 #include <QScrollBar>
 #include <QSaveFile>
 #include <QSignalBlocker>
+#include <QSortFilterProxyModel>
 #include <QStackedWidget>
 #include <QStyle>
 #include <QStyledItemDelegate>
@@ -63,6 +65,7 @@
 #include <QtConcurrent>
 #include <algorithm>
 #include <numeric>
+#include <utility>
 
 namespace {
 
@@ -588,6 +591,77 @@ QHash<QString, QString> objectToHash(const QJsonObject &obj)
 
 } // namespace
 
+class PickerUsageModel final : public QAbstractTableModel
+{
+public:
+    using QAbstractTableModel::QAbstractTableModel;
+    struct Row {
+        QString tag, kind, category, translation, searchTag, searchTranslation;
+        int count;
+        bool positive;
+    };
+    QVector<Row> rows;
+    void replace(QVector<Row> next)
+    {
+        beginResetModel();
+        rows.swap(next);
+        endResetModel();
+    }
+    int rowCount(const QModelIndex &parent = {}) const override { return parent.isValid() ? 0 : rows.size(); }
+    int columnCount(const QModelIndex &parent = {}) const override { return parent.isValid() ? 0 : 5; }
+    QVariant headerData(int section, Qt::Orientation orientation, int role) const override
+    {
+        static const char *const labels[] = {"Tag", "类型", "类别", "翻译", "使用次数"};
+        if (orientation == Qt::Horizontal && role == Qt::DisplayRole && section >= 0 && section < 5)
+            return AppText::tr(labels[section]);
+        return QAbstractTableModel::headerData(section, orientation, role);
+    }
+    QVariant data(const QModelIndex &index, int role) const override
+    {
+        if (!index.isValid() || role != Qt::DisplayRole) return {};
+        const auto &r = rows.at(index.row());
+        switch (index.column()) {
+        case 0: return r.tag;
+        case 1: return r.kind;
+        case 2: return r.category;
+        case 3: return r.translation;
+        case 4: return r.count;
+        default: return {};
+        }
+    }
+};
+
+class PickerUsageFilter final : public QSortFilterProxyModel
+{
+public:
+    using QSortFilterProxyModel::QSortFilterProxyModel;
+    bool setCriteria(int scope, const QString &needle)
+    {
+        if (scope == m_scope && needle == m_needle) return false;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
+        beginFilterChange();
+#endif
+        m_scope = scope;
+        m_needle = needle;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
+        endFilterChange(Direction::Rows);
+#else
+        invalidateFilter();
+#endif
+        return true;
+    }
+protected:
+    bool filterAcceptsRow(int row, const QModelIndex &) const override
+    {
+        const auto &r = static_cast<const PickerUsageModel *>(sourceModel())->rows.at(row);
+        return (m_scope == 2 || (m_scope == 0 && r.positive) || (m_scope == 1 && !r.positive))
+            && (m_needle.isEmpty() || r.searchTag.contains(m_needle) || r.searchTranslation.contains(m_needle));
+    }
+private:
+    int m_scope = -1;
+    QString m_needle;
+};
+
 PromptTemplateLibraryWidget::PromptTemplateLibraryWidget(QWidget *parent)
     : QWidget(parent)
     , ui(new Ui::PromptTemplateLibraryWidget)
@@ -854,6 +928,7 @@ PromptTemplateLibraryWidget::PromptTemplateLibraryWidget(QWidget *parent)
 
 PromptTemplateLibraryWidget::~PromptTemplateLibraryWidget()
 {
+    m_autocompleteJob.cancel();
     if (m_tagWatcher) {
         m_tagWatcher->disconnect(this);
         m_tagWatcher->cancel();
@@ -930,6 +1005,7 @@ void PromptTemplateLibraryWidget::setTranslationMap(const QHash<QString, QString
         if (view.tagViewActive) refreshPromptTagFlowFromText(view);
     }
     rebuildAutocompleteIndex();
+    if (m_tagsLoaded) rebuildTagPickerData();
     refreshTagPickerTable(m_generateTagPicker);
     refreshTagPickerTable(m_templateTagPicker);
 }
@@ -2056,8 +2132,12 @@ void PromptTemplateLibraryWidget::setupTagPickerUi(TagPickerUi &picker)
 {
     if (!picker.table) return;
 
-    picker.table->setColumnCount(5);
-    picker.table->setHorizontalHeaderLabels({AppText::tr("Tag"), AppText::tr("类型"), AppText::tr("类别"), AppText::tr("翻译"), AppText::tr("使用次数")});
+    if (!m_pickerUsageModel) m_pickerUsageModel = new PickerUsageModel(this);
+    picker.filter = new PickerUsageFilter(picker.table);
+    picker.filter->setSourceModel(m_pickerUsageModel);
+    picker.table->setModel(picker.filter);
+    picker.table->setSelectionBehavior(QAbstractItemView::SelectRows);
+    picker.table->setSelectionMode(QAbstractItemView::ExtendedSelection);
 
     QHeaderView *header = picker.table->horizontalHeader();
     header->setStretchLastSection(false);
@@ -2109,7 +2189,7 @@ void PromptTemplateLibraryWidget::setupTagPickerUi(TagPickerUi &picker)
             addPickerTags(picker, false);
         });
     }
-    connect(picker.table, &QTableWidget::cellDoubleClicked, this, [this, &picker](int, int) {
+    connect(picker.table, &QTableView::doubleClicked, this, [this, &picker](const QModelIndex &) {
         addPickerTags(picker, true);
     });
 }
@@ -2507,30 +2587,54 @@ void PromptTemplateLibraryWidget::setupAutocompleteForEditor(QPlainTextEdit *edi
     });
 }
 
+void PromptTemplateLibraryWidget::setAutocompleteProgress(const QString &text)
+{
+    for (auto *label : {ui->lblAutocompleteLoading, ui->lblTemplateAutocompleteLoading}) {
+        label->setText(text);
+        label->setVisible(!text.isEmpty());
+    }
+}
+
 void PromptTemplateLibraryWidget::rebuildAutocompleteIndex()
 {
     m_autocompleteEntries.clear();
+    hideAutocompletePopup();
     if (!m_translationMap || m_translationMap->isEmpty()) {
-        hideAutocompletePopup();
+        m_autocompleteJob.cancel();
+        setAutocompleteProgress({});
         return;
     }
-    m_autocompleteEntries.reserve(m_translationMap->size());
-    for (auto it = m_translationMap->constBegin(); it != m_translationMap->constEnd(); ++it) {
-        const QString tag = it.key().trimmed();
-        if (tag.isEmpty()) continue;
-        AutocompleteEntry entry;
-        entry.tag = tag;
-        parseTranslationValue(it.value(), entry.translation, entry.count);
-        entry.translation = stripLeadingTagFromTranslation(tag, entry.translation);
-        entry.foldedTag = normalizeTagSearch(tag);
-        if (entry.foldedTag.isEmpty()) continue;
-        m_autocompleteEntries.append(entry);
-    }
-    std::sort(m_autocompleteEntries.begin(), m_autocompleteEntries.end(),
-        [](const AutocompleteEntry &a, const AutocompleteEntry &b) {
-            if (a.foldedTag != b.foldedTag) return a.foldedTag < b.foldedTag;
-            return a.count > b.count;
+    using Index = QVector<AutocompleteEntry>;
+    const QString stage = AppText::tr("正在构建自动补全索引：");
+    setAutocompleteProgress(stage + QStringLiteral("  0 / %1").arg(m_translationMap->size()));
+    m_autocompleteJob.start(this, [map = *m_translationMap, stage](QPromise<Index> &job) {
+        TaskProgress progress(job);
+        int processed = 0;
+        Index entries;
+        entries.reserve(map.size());
+        for (auto it = map.constBegin(); it != map.constEnd(); ++it) {
+            if (job.isCanceled()) return;
+            progress.report(stage, processed++, map.size());
+            AutocompleteEntry entry;
+            entry.tag = it.key().trimmed();
+            if (entry.tag.isEmpty()) continue;
+            parseTranslationValue(it.value(), entry.translation, entry.count);
+            entry.translation = stripLeadingTagFromTranslation(entry.tag, entry.translation);
+            entry.foldedTag = normalizeTagSearch(entry.tag);
+            if (!entry.foldedTag.isEmpty()) entries.append(std::move(entry));
+        }
+        if (job.isCanceled()) return;
+        progress.report(AppText::tr("正在排序自动补全词条…"));
+        std::sort(entries.begin(), entries.end(), [](const auto &a, const auto &b) {
+            return a.foldedTag != b.foldedTag ? a.foldedTag < b.foldedTag : a.count > b.count;
         });
+        job.addResult(std::move(entries));
+    }, [this](Index entries) {
+        m_autocompleteEntries = std::move(entries);
+        setAutocompleteProgress({});
+        auto *edit = qobject_cast<QPlainTextEdit *>(QApplication::focusWidget());
+        if (m_autocompleteEnabledByEdit.contains(edit)) updateAutocompletePopup(edit);
+    }, [this](const QString &text) { setAutocompleteProgress(text); });
 }
 
 void PromptTemplateLibraryWidget::updateAutocompletePopup(QPlainTextEdit *edit)
@@ -2593,6 +2697,7 @@ void PromptTemplateLibraryWidget::updateAutocompletePopup(QPlainTextEdit *edit)
 
     if (!m_autocompletePopup) {
         m_autocompletePopup = new QListWidget(this);
+        m_autocompletePopup->setObjectName(QStringLiteral("templateAutocompletePopup"));
         m_autocompletePopup->setWindowFlags(Qt::FramelessWindowHint | Qt::Tool | Qt::WindowStaysOnTopHint | Qt::WindowDoesNotAcceptFocus);
         m_autocompletePopup->setAttribute(Qt::WA_ShowWithoutActivating);
         m_autocompletePopup->setFocusPolicy(Qt::NoFocus);
@@ -2967,16 +3072,8 @@ void PromptTemplateLibraryWidget::addSelectedPlaceholdersToTemplate(bool positiv
 QStringList PromptTemplateLibraryWidget::selectedTagTexts(const TagPickerUi &picker) const
 {
     QStringList tags;
-    if (!picker.table) return tags;
-    const auto ranges = picker.table->selectedRanges();
-    QSet<int> seenRows;
-    for (const QTableWidgetSelectionRange &range : ranges) {
-        for (int row = range.topRow(); row <= range.bottomRow(); ++row) {
-            if (seenRows.contains(row)) continue;
-            seenRows.insert(row);
-            if (auto *item = picker.table->item(row, 0)) tags << item->text();
-        }
-    }
+    for (const QModelIndex &index : picker.table->selectionModel()->selectedRows(0))
+        tags.append(index.data().toString());
     return tags;
 }
 
@@ -2993,94 +3090,54 @@ void PromptTemplateLibraryWidget::loadTagPickerRows(TagPickerUi &picker, bool fo
         return;
     }
     picker.status->setText(AppText::tr("正在读取 user_gallery_cache.json 并统计常用 Tag..."));
-    picker.table->setRowCount(0);
     m_tagsLoaded = false;
     const QString cachePath = qApp->applicationDirPath() + "/config/user_gallery_cache.json";
     m_tagWatcher = new QFutureWatcher<QVector<TagUsageRow>>(this);
+    observeCount(m_tagWatcher, this, [this](int done, int total) {
+        const QString text = AppText::tr("正在统计图库记录：%1 / %2").arg(done).arg(total);
+        for (auto *view : {&m_generateTagPicker, &m_templateTagPicker})
+            if (view->requested) view->status->setText(text);
+    });
     connect(m_tagWatcher, &QFutureWatcher<QVector<TagUsageRow>>::finished, this, [this]() {
         if (!m_tagWatcher) return;
         m_allTagRows = m_tagWatcher->result();
         m_tagsLoaded = true;
         m_tagWatcher->deleteLater();
         m_tagWatcher = nullptr;
+        rebuildTagPickerData();
         refreshTagPickerTable(m_generateTagPicker);
         refreshTagPickerTable(m_templateTagPicker);
     });
-    m_tagWatcher->setFuture(QtConcurrent::run([cachePath]() {
-        return TagUsage::readCache(cachePath).rows();
+    m_tagWatcher->setFuture(QtConcurrent::run([cachePath](QPromise<QVector<TagUsageRow>> &job) {
+        job.addResult(TagUsage::readCache(cachePath, TagUsage::Both, taskCounter(job)).rows());
     }));
+}
+
+void PromptTemplateLibraryWidget::rebuildTagPickerData()
+{
+    QVector<PickerUsageModel::Row> rows;
+    rows.reserve(m_allTagRows.size());
+    for (const TagUsageRow &usage : std::as_const(m_allTagRows)) {
+        const QString display = removeLeadingTagFromDisplayText(usage.tag, translatedTextForTag(usage.tag));
+        QString category, translation;
+        splitCategoryAndTranslationText(display, category, translation);
+        rows.append({usage.tag, AppText::display(usage.kind), category, translation,
+                     normalizeTagSearch(usage.tag), normalizeTagSearch(translation),
+                     usage.count, usage.kind == "正面"});
+    }
+    m_pickerUsageModel->replace(std::move(rows));
 }
 
 void PromptTemplateLibraryWidget::refreshTagPickerTable(TagPickerUi &picker)
 {
-    if (!m_tagsLoaded || !picker.requested || !picker.table || !picker.search || !picker.status) return;
-
-    const int pickerScope = picker.scope ? picker.scope->currentIndex() : -1;
-    QVector<TagUsageRow> rows;
-    for (const TagUsageRow &row : m_allTagRows) {
-        if (pickerScope == 2 || (pickerScope == 0 && row.kind == "正面")
-            || (pickerScope == 1 && row.kind == "负面")) rows.append(row);
+    if (!m_tagsLoaded || !picker.requested) return;
+    if (picker.filter->setCriteria(picker.scope->currentIndex(), normalizeTagSearch(picker.search->text()))) {
+        picker.table->selectionModel()->clear();
     }
-    const QString needle = normalizeTagSearch(picker.search->text());
-
-    if (!needle.isEmpty()) {
-        QVector<TagUsageRow> filtered;
-
-        for (const TagUsageRow &row : rows) {
-            const QString displayTranslation = translatedTextForTag(row.tag);
-            const QString cleanedTranslation = removeLeadingTagFromDisplayText(row.tag, displayTranslation);
-
-            QString category;
-            QString translation;
-            splitCategoryAndTranslationText(cleanedTranslation, category, translation);
-
-            const QString tagText = normalizeTagSearch(row.tag);
-            const QString translationText = normalizeTagSearch(translation);
-
-            // 只匹配 Tag 和翻译。
-            // 不匹配类型、类别、优先级、使用次数。
-            if (tagText.contains(needle) || translationText.contains(needle)) {
-                filtered.append(row);
-            }
-        }
-
-        rows = filtered;
-    }
-
-    const int sortColumn = picker.table->horizontalHeader()->sortIndicatorSection() >= 0
-                               ? picker.table->horizontalHeader()->sortIndicatorSection()
-                               : 4;
-    const Qt::SortOrder sortOrder = picker.table->horizontalHeader()->sortIndicatorOrder();
-
-    picker.table->setSortingEnabled(false);
-    picker.table->clearSelection();
-    picker.table->setCurrentCell(-1, -1);
-    picker.table->setRowCount(rows.size());
-    picker.table->setColumnCount(5);
-    picker.table->setHorizontalHeaderLabels({AppText::tr("Tag"), AppText::tr("类型"), AppText::tr("类别"), AppText::tr("翻译"), AppText::tr("使用次数")});
-
-    for (int row = 0; row < rows.size(); ++row) {
-        const TagUsageRow &rowData = rows.at(row);
-        const QString displayTranslation = translatedTextForTag(rowData.tag);
-        const QString cleanedTranslation = removeLeadingTagFromDisplayText(rowData.tag, displayTranslation);
-
-        QString category;
-        QString translation;
-        splitCategoryAndTranslationText(cleanedTranslation, category, translation);
-
-        picker.table->setItem(row, 0, makePromptTemplateTableItem(rowData.tag));
-        picker.table->setItem(row, 1, makePromptTemplateTableItem(AppText::display(rowData.kind)));
-        picker.table->setItem(row, 2, makePromptTemplateTableItem(category));
-        picker.table->setItem(row, 3, makePromptTemplateTableItem(translation));
-        picker.table->setItem(row, 4, makePromptTemplateTableItem(rowData.count));
-    }
-
-    picker.table->setSortingEnabled(true);
-    picker.table->sortItems(sortColumn, sortOrder);
-
-    picker.status->setText(rows.isEmpty()
+    const int count = picker.filter->rowCount();
+    picker.status->setText(count == 0
                                ? AppText::tr("未找到常用 Tag。请先扫描本地图库，或调整搜索条件。")
-                               : AppText::tr("显示 %1 条常用 Tag").arg(rows.size()));
+                               : AppText::tr("显示 %1 条常用 Tag").arg(count));
 }
 
 void PromptTemplateLibraryWidget::addPickerTags(TagPickerUi &picker, bool positiveTarget)

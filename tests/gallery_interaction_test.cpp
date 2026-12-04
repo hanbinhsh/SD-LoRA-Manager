@@ -1,5 +1,6 @@
 #include "ui_usergallerypage.h"
 #include "pages/usergallerypage.h"
+#include "widgets/galleryviewport.h"
 #include "utils/styleconstants.h"
 
 #include <QApplication>
@@ -114,6 +115,13 @@ void testGalleryScanAndTagScroll()
     });
     page.resize(900, 600);
     page.show();
+    auto *flow = page.findChild<QWidget *>("tagFlowContainer");
+    auto *list = page.findChild<QListWidget *>("listUserImages");
+    QObject::connect(list->model(), &QAbstractItemModel::rowsInserted, &page,
+                     [flow](const QModelIndex &, int first, int) {
+        if (first == 0) check(flow && flow->sizeHint().height() > 50,
+                              "scan publishes tag flow before even the first gallery row");
+    });
     auto scan = [&] {
         page.startScan({dir.path(), dir.path()}, true, {}, {});
         QElapsedTimer elapsed;
@@ -137,6 +145,36 @@ void testGalleryScanAndTagScroll()
     bar->setValue(secondEnd);
     settle();
     check(bar->maximum() > secondEnd, "scroll to the next boundary appends another batch");
+
+    UserGalleryOptions options;
+    options.filterNsfw = true;
+    options.nsfwMode = 0;
+    options.nsfwRules = {"tag_1_0"};
+    options.ruleMatch = GalleryMetadata::RuleMatch::Exact;
+    page.hide();
+    page.setOptions(options);
+    page.refreshNsfwDisplay();
+    check(page.visibleImagePaths().size() == imageCount, "hidden gallery defers filter layout");
+    page.show();
+    settle();
+    check(page.visibleImagePaths().size() == imageCount - 1, "returning to gallery applies exact hide rule");
+    const QString unaffected = dir.filePath("2.png");
+    const QPixmap thumb = QPixmap::fromImage(image);
+    const QIcon icon(thumb);
+    page.applyExternalImageUpdate(unaffected, thumb, icon);
+    options.nsfwMode = 1;
+    page.setOptions(options);
+    page.refreshNsfwDisplay();
+    check(page.visibleImagePaths().size() == imageCount, "blur restores previously hidden image");
+    auto *images = page.findChild<QListWidget *>("listUserImages");
+    bool retained = false;
+    for (int row = 0; row < images->count(); ++row)
+        retained |= images->item(row)->icon().cacheKey() == icon.cacheKey();
+    check(retained, "changing filter mode keeps unaffected loaded thumbnails");
+    page.filterByMultiTagsAndLoras({}, {"nonexistent-lora"});
+    check(page.visibleImagePaths().isEmpty(), "programmatic LoRA-only filter is not cleared by empty tag selection");
+    page.findChild<QPushButton *>("btnClearUserTagSelection")->click();
+    check(page.visibleImagePaths().size() == imageCount, "clear selection also clears a LoRA-only filter");
 }
 
 void testGallery()
@@ -191,6 +229,22 @@ void testGallery()
         verifyFirstVisible(view);
         view.verticalScrollBar()->setValue(320);
         settle();
+        QList<int> rows;
+        QSet<QListWidgetItem *> expected, actual;
+        const auto viewport = view.viewport()->rect();
+        const auto area = viewport.adjusted(-viewport.width(), -viewport.height(), viewport.width(), viewport.height());
+        for (int i = 0; i < view.count(); ++i) {
+            auto *item = view.item(i);
+            if (item->isHidden()) continue;
+            rows.append(i);
+            if (view.visualItemRect(item).intersects(area)) expected.insert(item);
+        }
+        int probes = 0;
+        for (const auto &candidate : GalleryViewport::nearby(view, rows.size(), [&](int i) {
+                 ++probes; return rows.at(i);
+             })) actual.insert(candidate.item);
+        check(actual == expected, "thumbnail prefetch matches exhaustive geometry after filtering and resizing");
+        check(probes < rows.size(), "thumbnail scheduling does not traverse all visible model rows");
         for (int row = 0; row < view.count(); ++row) {
             auto *item = view.item(row);
             if (!item->isHidden() && view.viewport()->rect().contains(view.visualItemRect(item))) {
@@ -220,6 +274,17 @@ int main(int argc, char **argv)
         std::fprintf(stderr, "%s\n", message.toUtf8().constData());
     });
     QApplication app(argc, argv);
+    GalleryTagIndex index;
+    QStringList posKeys, negKeys;
+    index.add({"Red_hair", "red hair", "BREAK"}, {"red_hair", "SKETCH"}, &posKeys, &negKeys);
+    index.add({"sketch"}, {"red hair", "bad"}, nullptr, nullptr);
+    check(index.entries.size() == 3 && index.entries.value("red hair").positive == 1
+              && index.entries.value("red hair").either == 2, "tag index counts each image only once");
+    check(index.entries.value("sketch").firstPositive == "sketch"
+              && index.entries.value("sketch").firstEither == "SKETCH"
+              && !index.entries.value("bad").positive, "tag display spelling and negative-only role");
+    check(posKeys == QStringList({"break", "red hair"}) && negKeys == QStringList({"red hair", "sketch"}),
+          "precomputed filter keys remain sorted and unique");
     testGalleryScanAndTagScroll();
     testGallery();
     return failures == 0 ? 0 : 1;

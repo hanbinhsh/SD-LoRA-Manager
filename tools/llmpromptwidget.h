@@ -9,6 +9,8 @@
 #include <QHash>
 #include <QDateTime>
 #include <QSet>
+#include "utils/latestbackgroundjob.h"
+#include <functional>
 
 namespace Ui {
 class LlmPromptWidget;
@@ -88,6 +90,17 @@ private:
         QStringList previewPrompts;
         QString description;
     };
+
+    struct CandidateResults {
+        QList<LoraMetadataInfo> loras;
+        QList<GalleryCacheItem> images;
+        QHash<QString, LoraMetadataInfo> previousLoras;
+    };
+    LatestBackgroundJob<CandidateResults> m_candidateJob;
+    static void scanCandidates(QPromise<CandidateResults> &job, const QStringList &roots,
+                               const QStringList &keywords, const QString &newTargetNorm,
+                               int limit, QSet<QString> previousPaths);
+    void applyCandidates(CandidateResults result);
 
     struct ChatMessage {
         QString id;
@@ -177,10 +190,9 @@ private:
 
     QStringList extractKeywords() const;
     QStringList readInstalledModelsSync(bool *ok = nullptr, QString *errorText = nullptr) const;
-    QList<GalleryCacheItem> loadGalleryCache() const;
-    QStringList collectLocalLoraFiles() const;
-    LoraMetadataInfo readLoraMetadata(const QString &filePath) const;
-    QString findLoraPreviewPath(const QString &filePath) const;
+    static QList<GalleryCacheItem> loadGalleryCache(const std::function<bool()> &cancelled = {});
+    static LoraMetadataInfo readLoraMetadata(const QString &filePath, const QJsonObject &notes);
+    static QString findLoraPreviewPath(const QString &filePath);
     QIcon loraPreviewIcon(const QString &previewPath) const;
     QListWidgetItem *createLoraCandidateItem(const QString &path, const LoraMetadataInfo &meta, bool checked) const;
     void queueLoraCandidateThumbnailLoads();
@@ -188,7 +200,7 @@ private:
     QStringList parsePromptToTags(const QString &prompt) const;
     QStringList extractLorasFromPrompt(const QString &prompt) const;
     QStringList splitPromptTokens(const QString &prompt) const;
-    QString normalizeLooseText(const QString &text) const;
+    static QString normalizeLooseText(const QString &text);
     QStringList parseReplaceInstruction(QString *oldTarget = nullptr, QString *newTarget = nullptr) const;
     QString buildConservativeReplacementPrompt() const;
     QString defaultPromptTemplate(const QString &taskKey) const;

@@ -5,6 +5,7 @@
 #include <QString>
 #include <QStringList>
 #include <QVector>
+#include <functional>
 
 struct TranslationCsvEntry
 {
@@ -21,7 +22,8 @@ namespace TranslationCsv {
 QString escapeField(QString value);
 QStringList parseLine(const QString &line);
 TranslationCsvEntry parseEntry(const QStringList &parts);
-QVector<TranslationCsvEntry> readFile(const QString &path);
+using LineProgress = std::function<void(int)>;
+QVector<TranslationCsvEntry> readFile(const QString &path, const LineProgress &progress = {});
 QVector<TranslationCsvEntry> parseUtf8(const QByteArray &data);
 
 }

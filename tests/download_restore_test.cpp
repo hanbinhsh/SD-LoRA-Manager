@@ -7,6 +7,9 @@
 #include <QEventLoop>
 #include <QFile>
 #include <QJsonArray>
+#include <QJsonDocument>
+#include <QTabWidget>
+#include <QTableWidget>
 #include <QLineEdit>
 #include <QPushButton>
 #include <QSemaphore>
@@ -166,6 +169,35 @@ void testInvalidAndEmptyCache(const QTemporaryDir &dir)
         else check(DownloadCache::load(path).error.isEmpty(), "empty cache round-trip");
     }
 }
+
+void testMetadataCache(const QTemporaryDir &dir)
+{
+    const auto path = dir.filePath("metadata.json");
+    const QByteArray original = R"({"metadataScanItems":[{"filePath":"test","checked":false}],"healthIssues":[{"issue":"example"}]})";
+    QFile fixture(path);
+    check(fixture.open(QIODevice::WriteOnly) && fixture.write(original) == original.size(), "create metadata fixture");
+    fixture.close();
+    {
+        DownloadsPage page(nullptr, path);
+        auto *table = page.findChild<QTableWidget *>("tableMetadataScan");
+        auto *health = page.findChild<QTableWidget *>("tableHealth");
+        check(table->rowCount() == 0 && health->rowCount() == 0, "version tab skips metadata tables");
+        page.findChild<QTabWidget *>("tabDownloadsMain")->setCurrentWidget(page.findChild<QWidget *>("pageMetadataScan"));
+        check(table->rowCount() == 1 && health->rowCount() == 1, "metadata cache restored on demand");
+        check(readFile(path) == original, "restoring both result tables leaves cache untouched");
+        if (!table->item(0, 0)) return;
+        table->selectRow(0);
+        auto *const selected = table->item(0, 1);
+        page.updateMetadataScanItemStatus("test", "new status", "existing");
+        check(table->currentRow() == 0 && table->item(0, 1) == selected
+                  && table->item(0, 3)->text() == "new status", "in-place status keeps current row");
+        table->item(0, 0)->setCheckState(Qt::Checked);
+        check(readFile(path) == original, "checkbox does not synchronously serialize cache");
+    }
+    const auto saved = QJsonDocument::fromJson(readFile(path)).object();
+    check(saved["metadataScanItems"].toArray().at(0).toObject()["checked"].toBool()
+              && saved["healthIssues"].toArray().size() == 1, "closing flushes last selection and retains health results");
+}
 }
 
 int main(int argc, char **argv)
@@ -174,6 +206,7 @@ int main(int argc, char **argv)
     QTemporaryDir dir;
     if (!dir.isValid()) return 1;
     testRestore(dir);
+    testMetadataCache(dir);
     testInterruptedRestore(dir);
     testInvalidAndEmptyCache(dir);
     qInfo() << "Download restore" << (failures ? "FAILED" : "passed");

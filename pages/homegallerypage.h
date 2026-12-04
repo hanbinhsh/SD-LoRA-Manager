@@ -136,6 +136,8 @@ private:
 
     QHash<QString, QIcon> m_iconCache;
     QSet<QString> m_queuedThumbPaths;
+    QSet<QString> m_failedThumbPaths;
+    quint64 m_thumbGeneration = 0;
     QSet<QString> m_loadedThumbPaths;
     QHash<QString, QListWidgetItem*> m_itemByPath;
     QTimer *m_authorFilterDebounceTimer = nullptr;

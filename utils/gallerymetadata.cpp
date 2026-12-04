@@ -5,6 +5,7 @@
 #include <QImageReader>
 #include <QRegularExpression>
 #include <QSet>
+#include <algorithm>
 
 namespace GalleryMetadata {
 
@@ -277,7 +278,7 @@ QStringList parseNsfwRules(const QString &rawRules)
 
 bool matchesPositivePromptNsfwRules(const QString &rawPrompt,
                                     const QStringList &cleanTags,
-                                    const QStringList &rules)
+                                    const QStringList &rules, RuleMatch mode)
 {
     if (rules.isEmpty()) return false;
     if (rawPrompt.trimmed().isEmpty() && cleanTags.isEmpty()) return false;
@@ -296,7 +297,8 @@ bool matchesPositivePromptNsfwRules(const QString &rawPrompt,
 
     QStringList allNormalizedTags;
     QStringList nonLoraNormalizedTags;
-    const QStringList &sourceTags = cleanTags.isEmpty()
+    // Display tag filters must not exclude a tag from exact content matching.
+    const QStringList &sourceTags = cleanTags.isEmpty() || (mode == RuleMatch::Exact && !rawPrompt.isEmpty())
         ? TagUtils::parsePromptTags(rawPrompt, true, QStringList())
         : cleanTags;
     allNormalizedTags.reserve(sourceTags.size());
@@ -359,21 +361,18 @@ bool matchesPositivePromptNsfwRules(const QString &rawPrompt,
             if (tag == ruleNorm) return true;
         }
 
-        if (!promptToCheck.isEmpty()) {
-            const QString escapedRaw = QRegularExpression::escape(cleanRule);
-            const QString escapedNorm = QRegularExpression::escape(ruleNorm);
-            const QRegularExpression boundaryRaw(
-                QStringLiteral("(?<![A-Za-z0-9_])%1(?![A-Za-z0-9_])").arg(escapedRaw),
-                QRegularExpression::CaseInsensitiveOption);
-            if (boundaryRaw.match(promptToCheck).hasMatch()) return true;
-
-            if (escapedNorm != escapedRaw) {
-                const QRegularExpression boundaryNorm(
-                    QStringLiteral("(?<![A-Za-z0-9_])%1(?![A-Za-z0-9_])").arg(escapedNorm),
-                    QRegularExpression::CaseInsensitiveOption);
-                if (boundaryNorm.match(promptSpacedToCheck).hasMatch()) return true;
+        if (mode == RuleMatch::Exact || ruleNorm.isEmpty()) continue;
+        const auto matches = [&](const QString &text) {
+            for (qsizetype pos = 0; (pos = text.indexOf(ruleNorm, pos, Qt::CaseInsensitive)) >= 0; ++pos) {
+                const qsizetype end = pos + ruleNorm.size();
+                if (mode == RuleMatch::Contains ||
+                    ((pos == 0 || !text.at(pos - 1).isLetterOrNumber()) &&
+                     (end == text.size() || !text.at(end).isLetterOrNumber()))) return true;
             }
-        }
+            return false;
+        };
+        if (matches(promptSpacedToCheck) || std::any_of(tagsToCheck.cbegin(), tagsToCheck.cend(), matches))
+            return true;
     }
 
     return false;

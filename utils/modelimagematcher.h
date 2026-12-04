@@ -2,6 +2,7 @@
 #include "core/modeltypes.h"
 #include <QSet>
 #include <QMap>
+#include <functional>
 
 namespace ModelImageMatcher {
 struct CachedImageUsageInfo {
@@ -42,10 +43,11 @@ struct MatchOptions {
 };
 QString safetensorsInternalName(const QString &path);
 // File access is confined to candidate construction; matches() is pure.
-ModelUsageCandidate buildCandidate(const ModelUsageInput &model);
+ModelUsageCandidate buildCandidate(const ModelUsageInput &model, bool readHashes = true);
 CachedImageUsageInfo imageUsage(const UserImageInfo &info);
 bool matches(const ModelUsageCandidate &model, const CachedImageUsageInfo &image, const MatchOptions &options);
 QList<ModelUsageStatResult> calculateUsage(const QList<ModelUsageInput> &models,
                                           const QMap<QString, UserImageInfo> &cache,
-                                          int matchMode, bool comfyNameFallback);
+                                          int matchMode, bool comfyNameFallback,
+                                          const std::function<bool()> &canceled = {});
 }

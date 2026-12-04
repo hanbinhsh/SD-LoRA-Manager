@@ -168,3 +168,10 @@ CMakeLists.txt.user*
 
 .qtcreator/
 
+# Local review notes, development reports and retired migration scripts
+/.local/
+/STATIC_CODE_REVIEW_*.md
+
+# Runtime settings and caches when running from the project root
+/config/
+

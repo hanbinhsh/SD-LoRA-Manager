@@ -129,13 +129,15 @@ bool wd14HistoryEntryFromJson(const QJsonObject &object, Wd14HistoryEntry *entry
     return true;
 }
 
-QVector<Wd14HistoryEntry> loadWd14HistoryFile(const QString &path)
+QVector<Wd14HistoryEntry> loadWd14HistoryFile(const QString &path, const std::function<void(qint64, qint64)> &progress)
 {
     QVector<Wd14HistoryEntry> entries;
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) return entries;
+    const qint64 total = file.size();
     while (!file.atEnd()) {
         const QByteArray line = file.readLine().trimmed();
+        if (progress) progress(file.pos(), total);
         if (line.isEmpty()) continue;
         QJsonParseError error;
         const QJsonDocument document = QJsonDocument::fromJson(line, &error);

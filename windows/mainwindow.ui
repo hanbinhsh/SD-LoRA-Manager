@@ -705,6 +705,14 @@
                       </property>
                      </widget>
                     </item>
+                    <item>
+                     <widget class="QPushButton" name="btnModelDetailHome">
+                      <property name="minimumSize"><size><width>40</width><height>40</height></size></property>
+                      <property name="toolTip"><string>返回模型详情</string></property>
+                      <property name="accessibleName"><string>返回模型详情</string></property>
+                      <property name="text"><string notr="true">🏠</string></property>
+                     </widget>
+                    </item>
                    </layout>
                   </widget>
                  </item>

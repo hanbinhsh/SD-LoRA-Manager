@@ -1003,6 +1003,14 @@
               <item>
                <layout class="QHBoxLayout" name="horizontalLayout_GalleryNSFWRules">
                 <item>
+                 <widget class="QComboBox" name="comboGalleryRuleMatch">
+                  <property name="currentIndex"><number>2</number></property>
+                  <item><property name="text"><string>完全匹配</string></property></item>
+                  <item><property name="text"><string>包含匹配</string></property></item>
+                  <item><property name="text"><string>词匹配</string></property></item>
+                 </widget>
+                </item>
+                <item>
                  <widget class="QLabel" name="lblGalleryNSFWRules">
                   <property name="text">
                    <string>匹配词规则 / Match Rules:</string>

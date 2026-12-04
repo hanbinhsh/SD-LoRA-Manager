@@ -4,14 +4,17 @@
 
 #include <QApplication>
 #include <QComboBox>
+#include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
 #include <QLabel>
+#include <QLayout>
 #include <QLineEdit>
 #include <QPushButton>
 #include <QStandardItemModel>
 #include <QTableView>
+#include <QTabWidget>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QThreadPool>
@@ -196,6 +199,43 @@ void writeFile(const QString &path, const QByteArray &data)
     check(file.open(QIODevice::WriteOnly) && file.write(data) == data.size(), "write CSV fixture");
 }
 
+void checkLoadingLayout(QWidget *page, QLabel *message, QLabel *footer)
+{
+    auto *layout = page->layout();
+    layout->activate();
+    const QRect content = layout->contentsRect();
+    const int expectedCenter = (layout->itemAt(0)->geometry().bottom() + footer->geometry().top()) / 2;
+    check(message->isVisible() && qAbs(message->geometry().center().y() - expectedCenter) <= 2
+          && qAbs(message->geometry().center().x() - content.center().x()) <= 2
+          && message->alignment().testFlag(Qt::AlignHCenter) && message->alignment().testFlag(Qt::AlignVCenter),
+          "loading message centered in the available table area");
+    check(footer->isVisible() && footer->alignment().testFlag(Qt::AlignLeft)
+          && footer->geometry().left() == content.left() && footer->geometry().bottom() == content.bottom()
+          && footer->height() <= footer->sizeHint().height() + 1, "single-line footer anchored bottom left");
+}
+
+void testBrowserLoad(const QTemporaryDir &dir)
+{
+    const QString path = dir.filePath("large.csv");
+    QByteArray csv;
+    for (int i = 0; i < 50000; ++i)
+        csv += "tag_" + QByteArray::number(i) + ",translation\n";
+    writeFile(path, csv);
+    TagBrowserWidget browser;
+    auto *table = browser.findChild<QTableView*>("tableTags");
+    auto *save = browser.findChild<QPushButton*>("btnSave");
+    QElapsedTimer timer;
+    timer.start();
+    browser.setTranslationSources({{path, true}});
+    browser.show();
+    QMetaObject::invokeMethod(&browser, "onReloadClicked");
+    checkLoadingLayout(browser.findChild<QWidget *>("tabTranslation"),
+                       browser.findChild<QLabel *>("lblEmptyState"), browser.findChild<QLabel *>("lblStatus"));
+    check(waitUntil([&]() { return save->isEnabled() && table->model()->rowCount() == 50000; }),
+          "50k editable merged rows ready");
+    qInfo() << "50k translation rows ready in" << timer.elapsed() << "ms";
+}
+
 void testBrowserSave(const QTemporaryDir &dir)
 {
     const QString a = dir.filePath("a.csv"), b = dir.filePath("b.csv");
@@ -232,6 +272,45 @@ void testBrowserSave(const QTemporaryDir &dir)
     const QString value = "a,b\"c";
     check(TranslationCsv::parseLine(TranslationCsv::escapeField(value)).value(0) == value, "shared CSV escaping round-trip");
 }
+
+void testUserTagScope()
+{
+    // This target has a test-only application directory; never replace an existing cache.
+    const QString config = QCoreApplication::applicationDirPath() + "/config";
+    QFile cache(config + "/user_gallery_cache.json");
+    if (!QDir().mkpath(config) || !cache.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
+        check(false, "create isolated gallery cache");
+        return;
+    }
+    cache.write(R"({"a.png":{"p":"alpha, beta","np":"blur"}})");
+    cache.close();
+    TagBrowserWidget widget;
+    auto *tabs = widget.findChild<QTabWidget *>("tabWidgetTagBrowser");
+    auto *scope = widget.findChild<QComboBox *>("comboUserTagScope");
+    auto *model = widget.findChild<QTableView *>("tableUserTags")->model();
+    widget.resize(1350, 880);
+    widget.show();
+    auto *page = widget.findChild<QWidget *>("tabUserTags");
+    tabs->setCurrentWidget(page);
+    checkLoadingLayout(page, widget.findChild<QLabel *>("lblUserTagEmptyState"),
+                       widget.findChild<QLabel *>("lblUserTagStatus"));
+    scope->setCurrentIndex(1);
+    check(waitUntil([&]() { return model->rowCount() == 1 && model->index(0, 0).data() == "blur"; }),
+          "latest scope is respected even during the initial cache load");
+    writeFile(cache.fileName(), R"({"b.png":{"p":"changed"}})");
+    scope->setCurrentIndex(2);
+    check(model->rowCount() == 3, "scope switches reuse both cached counts");
+    scope->setCurrentIndex(0);
+    check(model->rowCount() == 2, "positive scope remains independent");
+    QHash<QString, QString> translations{{"alpha", "translated"}};
+    widget.setMergedTranslationMap(&translations);
+    check(model->index(0, 3).data() == "translated" || model->index(1, 3).data() == "translated",
+          "translations update after the statistics have loaded");
+    QMetaObject::invokeMethod(&widget, "onRefreshUserTagsClicked");
+    check(waitUntil([&]() { return model->rowCount() == 1 && model->index(0, 0).data() == "changed"; }),
+          "explicit refresh replaces the old statistics from disk");
+    cache.remove();
+}
 }
 
 int main(int argc, char **argv)
@@ -246,6 +325,8 @@ int main(int argc, char **argv)
     testSearchAndEdits();
     testLargeIndex();
     testBrowserSave(dir);
+    testBrowserLoad(dir);
+    testUserTagScope();
     qInfo() << "Tag browser" << (failures ? "FAILED" : "passed");
     return failures ? 1 : 0;
 }

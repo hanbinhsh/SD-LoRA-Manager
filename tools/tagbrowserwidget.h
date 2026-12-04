@@ -15,8 +15,8 @@ class TagBrowserWidget;
 }
 
 class QShowEvent;
-class QTimer;
-class QStandardItemModel;
+class TranslationRowsModel;
+class UserTagRowsModel;
 class TagSearchProxyModel;
 
 struct UserTagUsageRow
@@ -85,9 +85,9 @@ private slots:
 
 private:
     Ui::TagBrowserWidget *ui;
-    QStandardItemModel *m_model;
+    TranslationRowsModel *m_model;
     TagSearchProxyModel *m_proxy;
-    QStandardItemModel *m_userTagModel;
+    UserTagRowsModel *m_userTagModel;
     TagSearchProxyModel *m_userTagProxy;
     QString m_csvPath;
     QVector<TagTranslationSource> m_translationSources;
@@ -98,26 +98,25 @@ private:
     QSet<int> m_dirtyTranslationRows;
     bool m_loading = false;
     int m_loadGeneration = 0;
-    QVector<TagTranslationRow> m_pendingRows;
-    int m_pendingRowIndex = 0;
-    QTimer *m_batchAppendTimer = nullptr;
     QFutureWatcher<QVector<TagTranslationRow>> *m_loadWatcher = nullptr;
     QFutureWatcher<QHash<QString, TagTranslationInfo>> *m_effectiveInfoWatcher = nullptr;
     int m_effectiveInfoGeneration = 0;
     QFutureWatcher<QVector<UserTagUsageRow>> *m_userTagWatcher = nullptr;
     bool m_userTagsLoaded = false;
+    bool m_userTagsRequested = false;
+    QVector<UserTagUsageRow> m_allUserTagRows;
     bool m_userTagsLoading = false;
     int m_userTagLoadGeneration = 0;
     const QHash<QString, QString> *m_mergedTranslationMap = nullptr;
     QHash<QString, TagTranslationInfo> m_effectiveTranslationInfos;
 
     void ensureCsvLoadedForEditing();
-    void setLoadingState(bool loading, const QString &message = QString());
+    void setLoadingState(bool loading);
     void loadCsv();
-    void appendPendingRowsBatch();
     void updateStatusLabel();
     void loadUserTags();
     void updateUserTagTranslations();
+    void applyUserTagScope();
     void updateUserTagStatusLabel();
     TagTranslationInfo translationInfoForTag(const QString &tag) const;
     UserTagUsageRow userTagRow(int sourceRow) const;
@@ -134,10 +133,7 @@ private:
     bool saveMergedCsvChanges();
     bool writeTranslationRows(const QString &path, const QVector<TagTranslationRow> &rows,
                               QString *errorMessage = nullptr) const;
-    TagTranslationRow modelTranslationRow(int row) const;
-    bool mergedModelRowChanged(int row) const;
     int mergedDirtyRowCount() const;
-    void updateMergedRowSnapshot(int row, int sourceRow);
     void copyCurrentTagCell();
     void copySelectedTagRows();
     void showTagTableContextMenu(const QPoint &pos);

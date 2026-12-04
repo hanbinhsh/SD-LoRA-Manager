@@ -55,7 +55,7 @@ QVector<Row> Statistics::rows(int scope) const
     return result;
 }
 
-Statistics readCache(const QString &path, Scope scope)
+Statistics readCache(const QString &path, Scope scope, const Progress &progress)
 {
     Statistics result;
     QFile file(path);
@@ -63,7 +63,9 @@ Statistics readCache(const QString &path, Scope scope)
     const QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
     if (!doc.isObject()) return result;
     const QJsonObject root = doc.object();
+    int done = 0;
     for (auto it = root.constBegin(); it != root.constEnd(); ++it) {
+        if (progress) progress(done++, root.size());
         if (it.key().startsWith("__") || !it.value().isObject()) continue;
         const QJsonObject image = it.value().toObject();
         const QStringList positive = scope == Negative ? QStringList{} : promptTags(image.value("p").toString());
@@ -75,6 +77,7 @@ Statistics readCache(const QString &path, Scope scope)
             result.negative.addImage(negative);
         }
     }
+    if (progress) progress(root.size(), root.size());
     return result;
 }
 

@@ -41,6 +41,8 @@ SettingsState SettingsState::fromJson(const QJsonObject &root,
     state.nsfwLevel = root["nsfw_level_threshold"].toInt(1);
     state.filterGalleryNSFW = root["gallery_nsfw_filter"].toBool(false);
     state.galleryNsfwMode = root["gallery_nsfw_mode"].toInt(1);
+    state.galleryRuleMatch = root["gallery_rule_match"].toInt(2);
+    if (state.galleryRuleMatch < 0 || state.galleryRuleMatch > 2) state.galleryRuleMatch = 2;
     state.galleryNsfwRulesText = root.contains("gallery_nsfw_rules")
         ? root["gallery_nsfw_rules"].toString()
         : defaultGalleryNsfwRules;
@@ -95,6 +97,7 @@ void SettingsState::writeToJson(QJsonObject &root) const
     root["nsfw_level_threshold"] = normalized.nsfwLevel;
     root["gallery_nsfw_filter"] = normalized.filterGalleryNSFW;
     root["gallery_nsfw_mode"] = normalized.galleryNsfwMode;
+    root["gallery_rule_match"] = normalized.galleryRuleMatch;
     root["gallery_nsfw_rules"] = normalized.galleryNsfwRulesText;
     root["render_thread_count"] = normalized.renderThreadCount;
     root["restore_tree_state"] = normalized.restoreTreeState;
@@ -270,6 +273,7 @@ SettingsPage::SettingsPage(QWidget *parent)
     if (ui->radioGalleryNSFW_Blur) connect(ui->radioGalleryNSFW_Blur, &QRadioButton::toggled, this, [this](bool checked) {
         if (checked) emitStateChanged();
     });
+    connect(ui->comboGalleryRuleMatch, &QComboBox::currentIndexChanged, this, &SettingsPage::emitStateChanged);
     if (ui->editGalleryNSFWRules) connect(ui->editGalleryNSFWRules, &QLineEdit::editingFinished, this, &SettingsPage::emitStateChanged);
     if (ui->btnResetGalleryNSFWRules) connect(ui->btnResetGalleryNSFWRules, &QPushButton::clicked, this, &SettingsPage::resetGalleryNsfwRulesRequested);
     if (ui->spinRenderThreads) connect(ui->spinRenderThreads, QOverload<int>::of(&QSpinBox::valueChanged), this, &SettingsPage::emitStateChanged);
@@ -376,6 +380,7 @@ SettingsState SettingsPage::state() const
     s.nsfwLevel = ui->spinNSFWLevel ? ui->spinNSFWLevel->value() : 1;
     s.filterGalleryNSFW = ui->chkFilterGalleryNSFW && ui->chkFilterGalleryNSFW->isChecked();
     s.galleryNsfwMode = (ui->radioGalleryNSFW_Hide && ui->radioGalleryNSFW_Hide->isChecked()) ? 0 : 1;
+    s.galleryRuleMatch = ui->comboGalleryRuleMatch->currentIndex();
     s.galleryNsfwRulesText = ui->editGalleryNSFWRules ? ui->editGalleryNSFWRules->text() : QString();
     s.renderThreadCount = ui->spinRenderThreads ? ui->spinRenderThreads->value() : 4;
     s.restoreTreeState = !ui->chkRestoreTreeState || ui->chkRestoreTreeState->isChecked();
@@ -431,6 +436,7 @@ void SettingsPage::setState(const SettingsState &state)
     if (ui->chkFilterGalleryNSFW) ui->chkFilterGalleryNSFW->setChecked(state.filterGalleryNSFW);
     if (ui->radioGalleryNSFW_Hide) ui->radioGalleryNSFW_Hide->setChecked(state.galleryNsfwMode == 0);
     if (ui->radioGalleryNSFW_Blur) ui->radioGalleryNSFW_Blur->setChecked(state.galleryNsfwMode != 0);
+    ui->comboGalleryRuleMatch->setCurrentIndex(state.galleryRuleMatch);
     if (ui->editGalleryNSFWRules) ui->editGalleryNSFWRules->setText(state.galleryNsfwRulesText);
     if (ui->spinRenderThreads) ui->spinRenderThreads->setValue(state.renderThreadCount);
     if (ui->chkRestoreTreeState) ui->chkRestoreTreeState->setChecked(state.restoreTreeState);
@@ -548,6 +554,7 @@ void SettingsPage::updateDependentControls()
     if (ui->radioGalleryNSFW_Hide) ui->radioGalleryNSFW_Hide->setEnabled(galleryNsfwEnabled);
     if (ui->radioGalleryNSFW_Blur) ui->radioGalleryNSFW_Blur->setEnabled(galleryNsfwEnabled);
     if (ui->editGalleryNSFWRules) ui->editGalleryNSFWRules->setEnabled(galleryNsfwEnabled);
+    ui->comboGalleryRuleMatch->setEnabled(galleryNsfwEnabled);
     if (ui->btnResetGalleryNSFWRules) ui->btnResetGalleryNSFWRules->setEnabled(galleryNsfwEnabled);
 
     const bool customUa = ui->chkUseCustomUserAgent && ui->chkUseCustomUserAgent->isChecked();

@@ -3,6 +3,8 @@
 
 #include "core/modeltypes.h"
 #include "utils/modelimagematcher.h"
+#include "utils/gallerymetadata.h"
+#include "utils/gallerytagindex.h"
 
 #include <QHash>
 #include <QFuture>
@@ -30,6 +32,7 @@ struct UserGalleryOptions {
     bool filterNsfw = false;
     int nsfwMode = 1; // 0: hide, 1: blur
     QStringList nsfwRules;
+    GalleryMetadata::RuleMatch ruleMatch = GalleryMetadata::RuleMatch::Word;
     bool splitOnNewline = true;
     QStringList filterTags;
     bool recursive = true;
@@ -97,6 +100,7 @@ signals:
     void openSettingsForTranslationRequested();
     void openGraphRequested(int scope, const QString &selectedTagFocus);
     void imageSelected(const QString &imagePath);
+    void filteredHeroChanged(const QString &imagePath);
     void openImageViewerRequested(const QStringList &visiblePaths, const QString &currentPath);
     void showInFolderRequested(const QString &filePath);
     void showComfyWorkflowRequested(const QString &filePath);
@@ -106,6 +110,7 @@ signals:
     void cacheEntriesParsed(const QMap<QString, UserImageInfo> &newUpdates);
 
 protected:
+    void showEvent(QShowEvent *event) override;
     bool eventFilter(QObject *watched, QEvent *event) override;
 
 private slots:
@@ -123,6 +128,7 @@ private:
     void scheduleVisibleThumbLoad();
     void dispatchVisibleThumbLoad();
     void refreshTagFlowStats(bool applyGalleryFilter = true, bool resetGalleryScrollToTop = true);
+    QStringList currentTagOrder() const;
     void applyTagFilter(const QSet<QString> &selectedTags, bool resetScrollToTop = true);
     bool isImageNsfw(const QString &prompt, const QStringList &cleanTags) const;
 
@@ -132,6 +138,9 @@ private:
     const QHash<QString, QString> *m_translationMap = nullptr;
     const QMap<QString, UserImageInfo> *m_imageCache = nullptr;
     UserGalleryOptions m_options;
+    bool m_nsfwRulesDirty = false;
+    bool m_nsfwVisibilityDirty = false;
+    bool m_nsfwRefreshPending = false;
     QIcon m_placeholderIcon;
 
     TagFlowWidget *m_tagFlowWidget = nullptr;
@@ -142,6 +151,9 @@ private:
     QTimer *m_thumbLoadTimer = nullptr;
 
     QHash<QString, QListWidgetItem*> m_itemByPath;
+    QList<int> m_visibleRows;
+    GalleryTagIndex m_galleryTags;
+    int m_indexedRows = -1;
     QSet<QString> m_queuedThumbPaths;
     QSet<QString> m_loadedThumbPaths;
     QHash<QString, int> m_failedThumbLoads;
@@ -156,6 +168,7 @@ private:
     QStringList m_posTagOrder;
     QStringList m_negTagOrder;
     QStringList m_extraLoraFilters;
+    QSet<QString> m_selectedTagKeys;
     bool m_tagViewActive = false;
     bool m_isShuttingDown = false;
 };

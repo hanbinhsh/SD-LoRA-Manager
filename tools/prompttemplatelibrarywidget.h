@@ -2,6 +2,7 @@
 #define PROMPTTEMPLATELIBRARYWIDGET_H
 
 #include "utils/tagusage.h"
+#include "utils/latestbackgroundjob.h"
 #include <QHash>
 #include <QIcon>
 #include <QPair>
@@ -29,6 +30,9 @@ class QPlainTextEdit;
 class QPushButton;
 class QStackedWidget;
 class QTableWidget;
+class QTableView;
+class PickerUsageModel;
+class PickerUsageFilter;
 class QTableWidgetItem;
 class QTreeWidget;
 class QTreeWidgetItem;
@@ -117,10 +121,11 @@ private:
         QPushButton *refresh = nullptr;
         QPushButton *insertPositive = nullptr;
         QPushButton *insertNegative = nullptr;
-        QTableWidget *table = nullptr;
+        QTableView *table = nullptr;
         QLabel *status = nullptr;
         bool insertIntoTemplate = false;
         bool requested = false;
+        PickerUsageFilter *filter = nullptr;
     };
 
     struct ModelTriggerPickerUi {
@@ -166,6 +171,7 @@ private:
     TagFlowWidget *m_templateImagePositiveTags = nullptr;
     TagFlowWidget *m_templateImageNegativeTags = nullptr;
     QVector<TagUsageRow> m_allTagRows;
+    PickerUsageModel *m_pickerUsageModel = nullptr;
     bool m_tagsLoaded = false;
     TagPickerUi m_generateTagPicker;
     TagPickerUi m_templateTagPicker;
@@ -176,6 +182,7 @@ private:
     bool m_modelTriggerRowsLoaded = false;
     QVector<PromptTagFlowView> m_tagFlowViews;
     QVector<AutocompleteEntry> m_autocompleteEntries;
+    LatestBackgroundJob<QVector<AutocompleteEntry>> m_autocompleteJob;
     QListWidget *m_autocompletePopup = nullptr;
     QPlainTextEdit *m_autocompleteEdit = nullptr;
     bool m_autocompleteInserting = false;
@@ -242,6 +249,7 @@ private:
     QStringList selectedModelTriggerTexts(const ModelTriggerPickerUi &picker) const;
     void loadTagPickerRows(TagPickerUi &picker, bool force = false);
     void refreshTagPickerTable(TagPickerUi &picker);
+    void rebuildTagPickerData();
     void addPickerTags(TagPickerUi &picker, bool positiveTarget);
     void refreshModelTriggerPickerTable(ModelTriggerPickerUi &picker);
     void addModelTriggerTags(ModelTriggerPickerUi &picker);
@@ -252,6 +260,7 @@ private:
 
     void setupAutocompleteForEditor(QPlainTextEdit *edit);
     void rebuildAutocompleteIndex();
+    void setAutocompleteProgress(const QString &text);
     void updateAutocompletePopup(QPlainTextEdit *edit);
     void hideAutocompletePopup();
     void acceptAutocompleteSelection();

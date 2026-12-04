@@ -1,4 +1,5 @@
 #include "pages/homegallerypage.h"
+#include "widgets/galleryviewport.h"
 #include "ui_homegallerypage.h"
 
 #include "core/modelitemroles.h"
@@ -647,6 +648,8 @@ void HomeGalleryPage::refreshFilterChips(const QList<HomeFilterTagInfo> &availab
 
 void HomeGalleryPage::setModelEntries(const QVector<HomeGalleryEntry> &entries)
 {
+    ++m_thumbGeneration;
+    m_failedThumbPaths.clear();
     if (m_thumbLoadTimer) m_thumbLoadTimer->stop();
     m_queuedThumbPaths.clear();
     m_loadedThumbPaths.clear();
@@ -689,6 +692,8 @@ void HomeGalleryPage::setModelEntries(const QVector<HomeGalleryEntry> &entries)
 
 void HomeGalleryPage::clearItems()
 {
+    ++m_thumbGeneration;
+    m_failedThumbPaths.clear();
     if (m_thumbLoadTimer) m_thumbLoadTimer->stop();
     m_queuedThumbPaths.clear();
     m_loadedThumbPaths.clear();
@@ -725,7 +730,8 @@ void HomeGalleryPage::updateDownloadedCoverPreview(const QString &localBaseName,
     QThreadPool *pool = m_backgroundPool ? m_backgroundPool : m_thumbPool;
     if (!pool) return;
     for (const QString &modelPath : std::as_const(matchedPaths)) {
-        auto *task = new IconLoaderTask(savePath, 180, 12, this, QStringLiteral("HOME:") + modelPath);
+        auto *task = new IconLoaderTask(savePath, 180, 12, this,
+                                        QString::number(m_thumbGeneration) + '|' + modelPath);
         task->setAutoDelete(true);
         pool->start(task);
     }
@@ -769,70 +775,27 @@ void HomeGalleryPage::shutdown()
 
 void HomeGalleryPage::scheduleVisibleThumbLoad()
 {
-    if (!m_thumbLoadTimer) return;
+    if (!m_thumbLoadTimer || m_thumbLoadTimer->isActive()) return;
     m_thumbLoadTimer->start(20);
 }
 
 void HomeGalleryPage::dispatchVisibleThumbLoad()
 {
-    if (m_isShuttingDown || !ui || !ui->homeGalleryList || ui->homeGalleryList->count() == 0 || !m_thumbPool) return;
-
-    const QRect visibleRect = ui->homeGalleryList->viewport()->rect();
-    if (visibleRect.isEmpty()) return;
-
-    const QRect prefetchRect = visibleRect.adjusted(-visibleRect.width(),
-                                                    -visibleRect.height(),
-                                                    visibleRect.width(),
-                                                    visibleRect.height());
-    const QPoint centerPoint = visibleRect.center();
-
-    struct ThumbCandidate {
-        int priority = 2;
-        int distance = 0;
-        QString filePath;
-        QString previewPath;
-    };
-
-    QList<ThumbCandidate> candidates;
-    for (int i = 0; i < ui->homeGalleryList->count(); ++i) {
-        QListWidgetItem *item = ui->homeGalleryList->item(i);
-        if (!item || item->isHidden()) continue;
-
-        const QString filePath = item->data(ROLE_FILE_PATH).toString();
-        const QString previewPath = item->data(ROLE_PREVIEW_PATH).toString();
-        if (filePath.isEmpty() || previewPath.isEmpty()) continue;
-        if (m_loadedThumbPaths.contains(filePath) || m_queuedThumbPaths.contains(filePath)) continue;
-
-        const QRect itemRect = ui->homeGalleryList->visualItemRect(item);
-        if (!itemRect.isValid() || itemRect.isEmpty()) continue;
-        if (!itemRect.intersects(prefetchRect)) continue;
-
-        ThumbCandidate candidate;
-        candidate.filePath = filePath;
-        candidate.previewPath = previewPath;
-        candidate.distance = qAbs(itemRect.center().y() - centerPoint.y())
-                           + qAbs(itemRect.center().x() - centerPoint.x());
-        candidate.priority = itemRect.intersects(visibleRect) ? 0 : 1;
-        candidates.append(candidate);
-    }
-
-    if (candidates.isEmpty()) return;
-
-    std::sort(candidates.begin(), candidates.end(), [](const ThumbCandidate &a, const ThumbCandidate &b) {
-        if (a.priority != b.priority) return a.priority < b.priority;
-        return a.distance < b.distance;
-    });
-
-    const int threadCount = qMax(1, m_thumbPool->maxThreadCount());
-    const int maxLaunchPerPass = qMax(12, threadCount * 3);
-    int launched = 0;
-    for (const ThumbCandidate &candidate : candidates) {
-        if (launched >= maxLaunchPerPass) break;
-        auto *task = new IconLoaderTask(candidate.previewPath, 180, 12, this, QStringLiteral("HOME:") + candidate.filePath);
+    if (m_isShuttingDown || !isVisible() || !m_thumbPool) return;
+    auto &view = *ui->homeGalleryList;
+    const int capacity = qMax(8, m_thumbPool->maxThreadCount() * 2);
+    if (m_queuedThumbPaths.size() >= capacity) return;
+    const auto candidates = GalleryViewport::nearby(view, view.count(), [](int row) { return row; });
+    for (const auto &candidate : candidates) {
+        const QString path = candidate.item->data(ROLE_FILE_PATH).toString();
+        if (path.isEmpty() || m_loadedThumbPaths.contains(path) || m_queuedThumbPaths.contains(path)) continue;
+        const QString preview = candidate.item->data(ROLE_PREVIEW_PATH).toString();
+        if (preview.isEmpty() || m_failedThumbPaths.contains(path)) continue;
+        auto *task = new IconLoaderTask(preview, 180, 12, this, QString::number(m_thumbGeneration) + '|' + path);
         task->setAutoDelete(true);
         m_thumbPool->start(task);
-        m_queuedThumbPaths.insert(candidate.filePath);
-        ++launched;
+        m_queuedThumbPaths.insert(path);
+        if (m_queuedThumbPaths.size() >= capacity) break;
     }
 }
 
@@ -863,10 +826,14 @@ void HomeGalleryPage::applyItemIcon(QListWidgetItem *item,
 
 void HomeGalleryPage::onIconLoaded(const QString &id, const QImage &image)
 {
-    if (m_isShuttingDown || !id.startsWith(QLatin1String("HOME:"))) return;
-    const QString filePath = id.mid(5);
+    if (m_isShuttingDown) return;
+    const QString prefix = QString::number(m_thumbGeneration) + '|';
+    if (!id.startsWith(prefix)) return;
+    const QString filePath = id.mid(prefix.size());
+    m_queuedThumbPaths.remove(filePath);
     if (image.isNull()) {
-        m_queuedThumbPaths.remove(filePath);
+        m_failedThumbPaths.insert(filePath);
+        scheduleVisibleThumbLoad();
         return;
     }
 
@@ -876,16 +843,9 @@ void HomeGalleryPage::onIconLoaded(const QString &id, const QImage &image)
 
     if (QListWidgetItem *item = m_itemByPath.value(filePath, nullptr)) {
         applyItemIcon(item, originalPix, originalIcon, blurredPix);
-    } else if (ui && ui->homeGalleryList) {
-        for (int i = 0; i < ui->homeGalleryList->count(); ++i) {
-            QListWidgetItem *item = ui->homeGalleryList->item(i);
-            if (item && item->data(ROLE_FILE_PATH).toString() == filePath) {
-                applyItemIcon(item, originalPix, originalIcon, blurredPix);
-            }
-        }
     }
 
-    m_queuedThumbPaths.remove(filePath);
+    m_failedThumbPaths.remove(filePath);
     m_loadedThumbPaths.insert(filePath);
     scheduleVisibleThumbLoad();
 }
@@ -897,13 +857,6 @@ void HomeGalleryPage::applyExternalImageUpdate(const QString &filePath,
     QPixmap blurredPix;
     if (QListWidgetItem *item = m_itemByPath.value(filePath, nullptr)) {
         applyItemIcon(item, originalPix, originalIcon, blurredPix);
-    } else if (ui && ui->homeGalleryList) {
-        for (int i = 0; i < ui->homeGalleryList->count(); ++i) {
-            QListWidgetItem *item = ui->homeGalleryList->item(i);
-            if (item && item->data(ROLE_FILE_PATH).toString() == filePath) {
-                applyItemIcon(item, originalPix, originalIcon, blurredPix);
-            }
-        }
     }
 }
 

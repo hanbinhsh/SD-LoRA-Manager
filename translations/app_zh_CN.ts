@@ -6108,5 +6108,53 @@ SHA256: %4</translation>
       <source>🩺 元数据健康检查 / Metadata Health Check</source>
       <translation>🩺 元数据健康检查</translation>
     </message>
+    <message>
+      <source>正在加载候选上下文…</source>
+      <translation>正在加载候选上下文…</translation>
+    </message>
+    <message>
+      <source>正在匹配图库候选：</source>
+      <translation>正在匹配图库候选：</translation>
+    </message>
+    <message>
+      <source>正在扫描模型元信息：%1 / %2</source>
+      <translation>正在扫描模型元信息：%1 / %2</translation>
+    </message>
+    <message>
+      <source>正在扫描模型，已发现：</source>
+      <translation>正在扫描模型，已发现：</translation>
+    </message>
+    <message>
+      <source>正在排序自动补全词条…</source>
+      <translation>正在排序自动补全词条…</translation>
+    </message>
+    <message>
+      <source>正在构建自动补全索引：</source>
+      <translation>正在构建自动补全索引：</translation>
+    </message>
+    <message>
+      <source>正在检查模型：%1 / %2</source>
+      <translation>正在检查模型：%1 / %2</translation>
+    </message>
+    <message>
+      <source>正在统计图库记录：%1 / %2</source>
+      <translation>正在统计图库记录：%1 / %2</translation>
+    </message>
+    <message>
+      <source>正在读取图库缓存…</source>
+      <translation>正在读取图库缓存…</translation>
+    </message>
+    <message>
+      <source>正在读取词表 %1 / %2，已读行数：</source>
+      <translation>正在读取词表 %1 / %2，已读行数：</translation>
+    </message>
+    <message>
+      <source>返回模型详情</source>
+      <translation>返回模型详情</translation>
+    </message>
+    <message>
+      <source>正在加载模型与图库记录：%1 / %2</source>
+      <translation>正在加载模型与图库记录：%1 / %2</translation>
+    </message>
   </context>
 </TS>

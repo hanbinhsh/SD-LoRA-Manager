@@ -60,6 +60,7 @@
 #include <QUuid>
 #include <QtEndian>
 #include <QtConcurrent/QtConcurrent>
+#include "utils/taskprogress.h"
 
 #include <algorithm>
 #include <utility>
@@ -257,10 +258,10 @@ Wd14TranslationInfo parseWd14TranslationInfo(const QString &tag, QString raw)
     return info;
 }
 
-QHash<QString, int> readWd14TagUsageCountsWorker(const QString &cachePath)
+QHash<QString, int> readWd14TagUsageCountsWorker(const QString &cachePath, const TagUsage::Progress &progress)
 {
     QHash<QString, int> counts;
-    const TagUsage::Counts combined = TagUsage::readCache(cachePath, TagUsage::Combined).combined;
+    const TagUsage::Counts combined = TagUsage::readCache(cachePath, TagUsage::Combined, progress).combined;
     for (auto it = combined.values.cbegin(); it != combined.values.cend(); ++it)
         counts.insert(it.key(), it.value());
     return counts;
@@ -1580,15 +1581,21 @@ void PromptParserWidget::loadWd14TagUsageCounts()
 
     m_wd14UsageCacheModified = modified;
     m_wd14UsageWatcher = new QFutureWatcher<QHash<QString, int>>(this);
+    ui->lblWd14UsageLoading->setText(AppText::tr("正在读取图库缓存…"));
+    ui->lblWd14UsageLoading->show();
+    observeCount(m_wd14UsageWatcher, this, [this](int done, int total) {
+        ui->lblWd14UsageLoading->setText(AppText::tr("正在统计图库记录：%1 / %2").arg(done).arg(total));
+    });
     connect(m_wd14UsageWatcher, &QFutureWatcher<QHash<QString, int>>::finished, this, [this]() {
         if (!m_wd14UsageWatcher) return;
         m_wd14TagUsageCounts = m_wd14UsageWatcher->result();
         m_wd14UsageWatcher->deleteLater();
         m_wd14UsageWatcher = nullptr;
         updateWd14TagUsageColumn();
+        ui->lblWd14UsageLoading->hide();
     });
-    m_wd14UsageWatcher->setFuture(QtConcurrent::run([cachePath]() {
-        return readWd14TagUsageCountsWorker(cachePath);
+    m_wd14UsageWatcher->setFuture(QtConcurrent::run([cachePath](QPromise<QHash<QString, int>> &job) {
+        job.addResult(readWd14TagUsageCountsWorker(cachePath, taskCounter(job)));
     }));
 }
 
@@ -1717,6 +1724,9 @@ void PromptParserWidget::loadWd14History()
     if (m_wd14HistoryLoaded || m_wd14HistoryWatcher) return;
     setWd14HistoryStatus(AppText::tr("正在加载 WD14 反推历史..."));
     m_wd14HistoryWatcher = new QFutureWatcher<QVector<Wd14HistoryEntry>>(this);
+    observeCount(m_wd14HistoryWatcher, this, [this](int percent, int) {
+        setWd14HistoryStatus(AppText::tr("正在加载 WD14 反推历史...") + QStringLiteral(" %1%").arg(percent));
+    });
     connect(m_wd14HistoryWatcher, &QFutureWatcher<QVector<Wd14HistoryEntry>>::finished, this, [this]() {
         if (!m_wd14HistoryWatcher) return;
         QVector<Wd14HistoryEntry> entries = m_wd14HistoryWatcher->result();
@@ -1734,8 +1744,8 @@ void PromptParserWidget::loadWd14History()
         updateWd14HistoryActions();
     });
     const QString path = wd14HistoryPath();
-    m_wd14HistoryWatcher->setFuture(QtConcurrent::run([path]() {
-        return loadWd14HistoryFile(path);
+    m_wd14HistoryWatcher->setFuture(QtConcurrent::run([path](QPromise<QVector<Wd14HistoryEntry>> &job) {
+        job.addResult(loadWd14HistoryFile(path, taskBytePercent(job)));
     }));
 }
 
@@ -1927,8 +1937,13 @@ void PromptParserWidget::scanWd14BatchFolder()
         updateWd14BatchCounts();
         setWd14BatchStatus(AppText::tr("扫描完成，共找到 %1 张图片。").arg(m_wd14BatchModel->rowCount()));
     });
-    m_wd14BatchScanWatcher->setFuture(QtConcurrent::run([folder, recursive]() {
-        return ::scanWd14BatchFolder(folder, recursive);
+    connect(m_wd14BatchScanWatcher, &QFutureWatcherBase::progressTextChanged, this, [this](const QString &text) {
+        if (!text.isEmpty() && m_wd14BatchScanWatcher) setWd14BatchStatus(text);
+    });
+    m_wd14BatchScanWatcher->setFuture(QtConcurrent::run([folder, recursive](QPromise<QVector<Wd14BatchItem>> &job) {
+        TaskProgress progress(job);
+        const QString stage = AppText::tr("正在后台扫描图片...");
+        job.addResult(::scanWd14BatchFolder(folder, recursive, [&](int found) { progress.report(stage, found); }));
     }));
 }
 

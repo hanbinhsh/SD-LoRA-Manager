@@ -266,6 +266,11 @@
         </widget>
        </item>
        <item>
+        <widget class="QLabel" name="lblAnalysisLoading">
+         <property name="visible"><bool>false</bool></property>
+        </widget>
+       </item>
+       <item>
         <widget class="QLabel" name="lblAnalysisStatus">
          <property name="text">
           <string>等待模型库数据。</string>
@@ -386,6 +391,11 @@
              <layout class="QVBoxLayout" name="layoutLargestModels">
               <item>
                <widget class="QTableWidget" name="tableLargestModels"/>
+              </item>
+              <item>
+               <widget class="QLabel" name="lblSpaceLoading">
+                <property name="visible"><bool>false</bool></property>
+               </widget>
               </item>
              </layout>
             </widget>
@@ -772,6 +782,11 @@
            </item>
           </layout>
          </widget>
+        </widget>
+       </item>
+       <item>
+        <widget class="QLabel" name="lblGraphDataLoading">
+         <property name="visible"><bool>false</bool></property>
         </widget>
        </item>
        <item>

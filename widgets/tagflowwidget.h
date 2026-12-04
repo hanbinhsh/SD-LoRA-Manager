@@ -71,9 +71,21 @@ public:
         setMouseTracking(true);
     }
 
+    void setData(const QHash<QString, int> &data, const QStringList &order) {
+        assignGivenOrder(order);
+        replaceCounts(data);
+    }
+
     void setData(const QMap<QString, int> &data) {
+        replaceCounts(data);
+    }
+
+private:
+    template<typename Counts>
+    void replaceCounts(const Counts &data) {
         const QSet<QString> selected = getSelectedTags();
         m_allTags.clear();
+        m_allTags.reserve(data.size());
         m_lastClickedIndex = -1;
         m_displayLimit = kDefaultDisplayLimit;
         for(auto it = data.begin(); it != data.end(); ++it) {
@@ -82,6 +94,7 @@ public:
         rebuildVisibleTags();
     }
 
+public:
     void setTagDiffStates(const QHash<QString, DiffState> &states) {
         m_diffStates = states;
         m_cacheDirty = true;
@@ -137,7 +150,7 @@ public:
     void setShowTranslation(bool show) {
         if (m_showTranslation == show) return;
         m_showTranslation = show;
-        rebuildVisibleTags();
+        invalidateLayoutAndCache();
     }
 
     void setShowCount(bool show) {
@@ -164,14 +177,20 @@ public:
 
     // 提供“给定顺序”（如当前图提示词的出现顺序）；仅在 SortByGivenOrder 模式下生效。
     void setGivenOrder(const QStringList &order) {
+        assignGivenOrder(order);
+        if (m_sortMode == SortByGivenOrder) rebuildVisibleTags();
+    }
+
+private:
+    void assignGivenOrder(const QStringList &order) {
         m_givenOrder.clear();
         m_givenOrder.reserve(order.size());
         for (int i = 0; i < order.size(); ++i) {
             if (!m_givenOrder.contains(order[i])) m_givenOrder.insert(order[i], i);
         }
-        if (m_sortMode == SortByGivenOrder) rebuildVisibleTags();
     }
 
+public:
     void setPixmapCacheEnabled(bool enabled) {
         if (m_pixmapCacheEnabled == enabled) return;
         m_pixmapCacheEnabled = enabled;
@@ -270,6 +289,8 @@ protected:
     static constexpr int kDefaultDisplayLimit = 300;
     int m_displayLimit = kDefaultDisplayLimit;
     int m_renderedTagCount = 0;
+    QList<int> m_laidOutTags;
+    QPoint m_layoutTail;
     bool m_autoExpandOnScroll = false;
     bool m_expansionQueued = false;
     QRect m_loadMoreRect;
@@ -312,6 +333,7 @@ protected:
     }
 
     void rebuildVisibleTags() {
+        m_lastClickedIndex = -1;
         m_tags.clear();
         m_tags.reserve(m_allTags.size());
         const QString needle = normalizeForSearch(m_searchText);
@@ -370,15 +392,17 @@ protected:
         update();
     }
 
-    void ensureLayout() {
+    void ensureLayout(bool append = false) {
         const int widgetWidth = qMax(1, width());
-        if (!m_layoutDirty && m_layoutWidth == widgetWidth) return;
+        if (!m_layoutDirty && m_layoutWidth == widgetWidth && !append) return;
 
         m_layoutWidth = widgetWidth;
         m_layoutDirty = false;
         m_cacheDirty = true;
 
         m_loadMoreRect = QRect();
+        const int first = append ? m_renderedTagCount : 0;
+        if (!append) m_laidOutTags.clear();
         if (m_tags.isEmpty()) {
             m_renderedTagCount = 0;
             if (m_calculatedHeight != 50) {
@@ -389,8 +413,8 @@ protected:
             return;
         }
 
-        int x = 0;
-        int y = 0;
+        int x = append ? m_layoutTail.x() : 0;
+        int y = append ? m_layoutTail.y() : 0;
         const int paddingX = 10;
         const int marginX = 6;
         const int marginY = 6;
@@ -408,10 +432,11 @@ protected:
         const int defaultItemH = m_showTranslation ? 42 : 26;
         int currentLineH = defaultItemH;
 
-        const bool applyCap = m_searchText.isEmpty() && (m_tags.size() > m_displayLimit + 30);
+        const bool applyCap = (m_searchText.isEmpty() || m_autoExpandOnScroll) && (m_tags.size() > m_displayLimit + 30);
         m_renderedTagCount = applyCap ? m_displayLimit : m_tags.size();
 
-        for (int i = 0; i < m_tags.size(); ++i) {
+        const int end = append ? m_renderedTagCount : int(m_tags.size());
+        for (int i = first; i < end; ++i) {
             TagState &tag = m_tags[i];
             if (i >= m_renderedTagCount && !tag.selected) {
                 tag.rect = QRect();
@@ -419,6 +444,7 @@ protected:
                 continue;
             }
             const QString line1 = m_showCount ? QString("%1  %2").arg(tag.text).arg(tag.count) : tag.text;
+            m_laidOutTags.append(i);
             QString line2;
             if (m_showTranslation) {
                 line2 = tryGetTranslation(tag.text);
@@ -478,6 +504,7 @@ protected:
             currentLineH = qMax(currentLineH, itemH);
         }
 
+        m_layoutTail = QPoint(x, y);
         if (applyCap && !m_autoExpandOnScroll) {
             const int hiddenCount = qMax(1, int(m_tags.size()) - m_renderedTagCount);
             const QString moreText = AppText::tr("⬇ 展开更多 Tag (剩余 %1 个)").arg(hiddenCount);
@@ -524,13 +551,13 @@ protected:
 
         const int paddingX = 10;
 
-        for (const TagState &tag : m_tags) {
-            if (tag.rect.isNull() || tag.rect.isEmpty()) {
-                continue;
-            }
-            if (!clipRect.isNull() && !tag.rect.intersects(clipRect.adjusted(-4, -4, 4, 4))) {
-                continue;
-            }
+        const QRect clip = clipRect.adjusted(-4, -4, 4, 4);
+        auto first = std::lower_bound(m_laidOutTags.cbegin(), m_laidOutTags.cend(), clip.top(),
+            [this](int index, int y) { return m_tags.at(index).rect.bottom() < y; });
+        for (; first != m_laidOutTags.cend(); ++first) {
+            const TagState &tag = m_tags.at(*first);
+            if (tag.rect.top() > clip.bottom()) break;
+            if (!tag.rect.intersects(clip)) continue;
 
             const QString line1 = m_showCount ? QString("%1  %2").arg(tag.text).arg(tag.count) : tag.text;
             const QString line2 = m_showTranslation ? tryGetTranslation(tag.text) : QString();
@@ -754,7 +781,13 @@ protected:
     void expandNextBatch() {
         const int remaining = int(m_tags.size()) - m_displayLimit;
         m_displayLimit += remaining <= 600 ? remaining : 500;
-        invalidateLayoutAndCache();
+        if (m_autoExpandOnScroll && !m_layoutDirty && m_layoutWidth == width()
+            && m_laidOutTags.size() == m_renderedTagCount) {
+            ensureLayout(true);
+            update();
+        } else {
+            invalidateLayoutAndCache();
+        }
     }
 
     void resizeEvent(QResizeEvent *event) override {
@@ -794,10 +827,12 @@ protected:
                     }
                     const int begin = qMin(m_lastClickedIndex, clickedIndex);
                     const int end = qMax(m_lastClickedIndex, clickedIndex);
+                    QSet<QString> range;
                     for (int i = begin; i <= end; ++i) {
                         m_tags[i].selected = true;
-                        setSelectedByText(m_tags[i].text, true);
+                        range.insert(m_tags[i].text);
                     }
+                    for (auto &tag : m_allTags) if (range.contains(tag.text)) tag.selected = true;
                 } else {
                     setSelectedByText(m_tags[clickedIndex].text, !m_tags[clickedIndex].selected);
                 }

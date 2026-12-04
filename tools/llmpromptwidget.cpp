@@ -2,6 +2,7 @@
 #include "utils/applanguage.h"
 #include "utils/elidedlabelhelper.h"
 #include "llmpromptwidget.h"
+#include "utils/taskprogress.h"
 #include "ui_llmpromptwidget.h"
 #include "styleconstants.h"
 #include "tagutils.h"
@@ -177,18 +178,16 @@ void scrollTextViewportToBottom(QWidget *widget)
     scrollBar->setValue(scrollBar->maximum());
 }
 
-QStringList readCustomTriggerWordsForLora(const QString &filePath)
+QJsonObject readModelUserNotes()
 {
-    const QString key = QFileInfo(filePath).absoluteFilePath();
-    if (key.isEmpty()) return {};
-
     QFile file(QCoreApplication::applicationDirPath() + "/config/model_user_notes.json");
     if (!file.open(QIODevice::ReadOnly)) return {};
+    return QJsonDocument::fromJson(file.readAll()).object();
+}
 
-    const QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
-    if (!doc.isObject()) return {};
-
-    const QJsonObject obj = doc.object().value(key).toObject();
+QStringList customTriggerWordsForLora(const QJsonObject &notes, const QString &filePath)
+{
+    const QJsonObject obj = notes.value(QFileInfo(filePath).absoluteFilePath()).toObject();
     QStringList triggers;
     QSet<QString> seen;
     const QJsonArray arr = obj.value("customTriggers").toArray();
@@ -285,7 +284,9 @@ LlmPromptWidget::LlmPromptWidget(QWidget *parent)
 
     loadSettings();
     loadConversations();
-    onRefreshCandidatesClicked();
+    // The host supplies library paths immediately after construction.
+    // Coalesce that update with the initial candidate scan.
+    setLibraryPaths(m_loraPaths, m_galleryPaths);
     updateContextSelectionSummary();
     updateChatButtons();
 }
@@ -293,6 +294,7 @@ LlmPromptWidget::LlmPromptWidget(QWidget *parent)
 LlmPromptWidget::~LlmPromptWidget()
 {
     m_destroying = true;
+    m_candidateJob.cancel();
     if (m_chatRefreshTimer) {
         m_chatRefreshTimer->stop();
     }
@@ -371,6 +373,7 @@ void LlmPromptWidget::setLibraryPaths(const QStringList &loraPaths, const QStrin
 {
     m_loraPaths = loraPaths;
     m_galleryPaths = galleryPaths;
+    m_candidateJob.cancel();
     if (m_candidateRefreshQueued) return;
     m_candidateRefreshQueued = true;
     QTimer::singleShot(0, this, [this]() {
@@ -2002,15 +2005,17 @@ QStringList LlmPromptWidget::readInstalledModelsSync(bool *ok, QString *errorTex
     return result;
 }
 
-QList<LlmPromptWidget::GalleryCacheItem> LlmPromptWidget::loadGalleryCache() const
+QList<LlmPromptWidget::GalleryCacheItem> LlmPromptWidget::loadGalleryCache(const std::function<bool()> &cancelled)
 {
     QList<GalleryCacheItem> items;
     QFile file(qApp->applicationDirPath() + "/config/user_gallery_cache.json");
     if (!file.open(QIODevice::ReadOnly)) return items;
 
     QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
-    QJsonObject root = doc.object();
-    for (auto it = root.begin(); it != root.end(); ++it) {
+    const QJsonObject root = doc.object();
+    for (auto it = root.constBegin(); it != root.constEnd(); ++it) {
+        if (cancelled && cancelled()) return {};
+        if (it.key().startsWith("__") || !it.value().isObject()) continue;
         GalleryCacheItem item;
         item.path = it.key();
         QJsonObject obj = it.value().toObject();
@@ -2022,29 +2027,11 @@ QList<LlmPromptWidget::GalleryCacheItem> LlmPromptWidget::loadGalleryCache() con
     return items;
 }
 
-QStringList LlmPromptWidget::collectLocalLoraFiles() const
-{
-    QStringList files;
-    QSet<QString> seen;
-    for (const QString &root : m_loraPaths) {
-        if (root.isEmpty() || !QDir(root).exists()) continue;
-        QDirIterator it(root, QStringList() << "*.safetensors" << "*.pt", QDir::Files, QDirIterator::Subdirectories);
-        while (it.hasNext()) {
-            QString path = it.next();
-            if (seen.contains(path)) continue;
-            seen.insert(path);
-            files.append(path);
-        }
-    }
-    return files;
-}
-
-LlmPromptWidget::LoraMetadataInfo LlmPromptWidget::readLoraMetadata(const QString &filePath) const
+LlmPromptWidget::LoraMetadataInfo LlmPromptWidget::readLoraMetadata(const QString &filePath, const QJsonObject &notes)
 {
     LoraMetadataInfo info;
     info.filePath = filePath;
     info.displayName = QFileInfo(filePath).completeBaseName();
-    info.previewPath = findLoraPreviewPath(filePath);
     info.insertionTag = QString("<lora:%1:1>").arg(info.displayName);
 
     QFileInfo fi(filePath);
@@ -2088,12 +2075,12 @@ LlmPromptWidget::LoraMetadataInfo LlmPromptWidget::readLoraMetadata(const QStrin
         break;
     }
 
-    info.customTriggerWords = readCustomTriggerWordsForLora(filePath);
+    info.customTriggerWords = customTriggerWordsForLora(notes, filePath);
 
     return info;
 }
 
-QString LlmPromptWidget::findLoraPreviewPath(const QString &filePath) const
+QString LlmPromptWidget::findLoraPreviewPath(const QString &filePath)
 {
     const QFileInfo fi(filePath);
     if (!fi.exists()) return QString();
@@ -2243,7 +2230,7 @@ QStringList LlmPromptWidget::splitPromptTokens(const QString &prompt) const
     return parts;
 }
 
-QString LlmPromptWidget::normalizeLooseText(const QString &text) const
+QString LlmPromptWidget::normalizeLooseText(const QString &text)
 {
     QString out = text.toLower().trimmed();
     out.replace(" ", "");
@@ -2549,10 +2536,12 @@ QString LlmPromptWidget::preferenceSummary() const
 QString LlmPromptWidget::selectedLoraContext() const
 {
     QStringList lines;
+    QJsonObject notes;
     for (int i = 0; i < ui->listLoraCandidates->count(); ++i) {
         QListWidgetItem *item = ui->listLoraCandidates->item(i);
         if (item->checkState() != Qt::Checked) continue;
-        LoraMetadataInfo meta = readLoraMetadata(item->data(Qt::UserRole).toString());
+        if (lines.isEmpty() && ui->chkUseTriggerWords->isChecked()) notes = readModelUserNotes();
+        LoraMetadataInfo meta = readLoraMetadata(item->data(Qt::UserRole).toString(), notes);
         QStringList one;
         one.append(QString("Name: %1").arg(meta.displayName));
         // one.append(QString("Path: %1").arg(meta.filePath));
@@ -2860,6 +2849,141 @@ void LlmPromptWidget::onFetchModelsClicked()
 
 void LlmPromptWidget::onRefreshCandidatesClicked()
 {
+    ui->lblCandidateLoading->setText(AppText::tr("正在加载候选上下文…"));
+    ui->lblCandidateLoading->show();
+    QString newTarget;
+    parseReplaceInstruction(nullptr, &newTarget);
+    QSet<QString> previousPaths;
+    for (int i = 0; i < ui->listLoraCandidates->count(); ++i)
+        previousPaths.insert(ui->listLoraCandidates->item(i)->data(Qt::UserRole).toString());
+
+    m_candidateJob.start(this, [roots = m_loraPaths, keywords = extractKeywords(),
+                                target = normalizeLooseText(newTarget), limit = ui->spinCandidateLimit->value(),
+                                previousPaths = std::move(previousPaths)](QPromise<CandidateResults> &job) {
+        scanCandidates(job, roots, keywords, target, limit, previousPaths);
+    }, [this](CandidateResults result) {
+        applyCandidates(std::move(result));
+        ui->lblCandidateLoading->hide();
+    }, [this](const QString &text) { ui->lblCandidateLoading->setText(text); });
+}
+
+void LlmPromptWidget::scanCandidates(QPromise<CandidateResults> &job, const QStringList &roots,
+                                     const QStringList &keywords, const QString &newTargetNorm,
+                                     int limit, QSet<QString> previousPaths)
+{
+    CandidateResults result;
+    TaskProgress progress(job);
+    const QString scanStage = AppText::tr("正在扫描模型，已发现：");
+    progress.report(scanStage, 0);
+    const QJsonObject notes = readModelUserNotes();
+    using Ranked = QPair<int, LoraMetadataInfo>;
+    QList<Ranked> best;
+    const auto better = [](const Ranked &a, const Ranked &b) {
+        return a.first != b.first ? a.first > b.first : a.second.filePath < b.second.filePath;
+    };
+    auto scoreModel = [&](const QString &path, const LoraMetadataInfo &meta) {
+        const QString baseName = QFileInfo(path).completeBaseName();
+        int score = 0;
+        if (!newTargetNorm.isEmpty()) {
+            const QString baseNorm = normalizeLooseText(baseName);
+            const QString displayNorm = normalizeLooseText(meta.displayName);
+            if (baseNorm.contains(newTargetNorm) || displayNorm.contains(newTargetNorm)) score += 20;
+            for (const QString &word : meta.triggerWords) {
+                if (normalizeLooseText(word).contains(newTargetNorm)) score += 10;
+            }
+            for (const QString &word : meta.customTriggerWords) {
+                if (normalizeLooseText(word).contains(newTargetNorm)) score += 10;
+            }
+        }
+
+        for (const QString &keyword : keywords) {
+            if (baseName.contains(keyword, Qt::CaseInsensitive)) score += 2;
+            if (path.contains(keyword, Qt::CaseInsensitive)) score += 1;
+            for (const QString &word : meta.triggerWords) {
+                if (word.contains(keyword, Qt::CaseInsensitive) || keyword.contains(word, Qt::CaseInsensitive)) score += 3;
+            }
+            for (const QString &word : meta.customTriggerWords) {
+                if (word.contains(keyword, Qt::CaseInsensitive) || keyword.contains(word, Qt::CaseInsensitive)) score += 3;
+            }
+            for (const QString &prompt : meta.previewPrompts) {
+                if (prompt.contains(keyword, Qt::CaseInsensitive)) score += 2;
+            }
+        }
+        if (keywords.isEmpty()) score = 1;
+        return score;
+    };
+
+    QSet<QString> seen;
+    for (const QString &root : roots) {
+        if (root.isEmpty()) continue;
+        QDirIterator files(root, {"*.safetensors", "*.pt"}, QDir::Files, QDirIterator::Subdirectories);
+        while (!job.isCanceled() && files.hasNext()) {
+            const QString path = files.next();
+            if (seen.contains(path)) continue;
+            seen.insert(path);
+            progress.report(scanStage, seen.size());
+            auto meta = readLoraMetadata(path, notes);
+            if (previousPaths.remove(path)) {
+                meta.previewPath = findLoraPreviewPath(path);
+                result.previousLoras.insert(path, meta);
+            }
+            const int score = scoreModel(path, meta);
+            if (score <= 0 || limit <= 0) continue;
+            Ranked entry{score, std::move(meta)};
+            if (best.size() == limit) {
+                if (!better(entry, best.front())) continue;
+                std::pop_heap(best.begin(), best.end(), better);
+                best.pop_back();
+            }
+            best.append(std::move(entry));
+            std::push_heap(best.begin(), best.end(), better);
+        }
+        if (job.isCanceled()) return;
+    }
+    for (const QString &path : std::as_const(previousPaths)) {
+        if (job.isCanceled()) return;
+        if (QFileInfo::exists(path)) {
+            auto meta = readLoraMetadata(path, notes);
+            meta.previewPath = findLoraPreviewPath(path);
+            result.previousLoras.insert(path, std::move(meta));
+        }
+    }
+    std::sort_heap(best.begin(), best.end(), better);
+    for (auto &entry : best) {
+        if (job.isCanceled()) return;
+        if (!result.previousLoras.contains(entry.second.filePath))
+            entry.second.previewPath = findLoraPreviewPath(entry.second.filePath);
+        result.loras.append(std::move(entry.second));
+    }
+    if (job.isCanceled()) return;
+    QList<QPair<int, GalleryCacheItem>> imageScores;
+    progress.report(AppText::tr("正在读取图库缓存…"));
+    const auto gallery = loadGalleryCache([&job] { return job.isCanceled(); });
+    const QString matchStage = AppText::tr("正在匹配图库候选：");
+    int processed = 0;
+    for (const GalleryCacheItem &item : gallery) {
+        if (job.isCanceled()) return;
+        int score = 0;
+        for (const QString &keyword : keywords) {
+            if (item.prompt.contains(keyword, Qt::CaseInsensitive)) score += 2;
+            if (item.path.contains(keyword, Qt::CaseInsensitive)) score += 1;
+        }
+        if (keywords.isEmpty()) score = 1;
+        if (score > 0) imageScores.append(qMakePair(score, item));
+        progress.report(matchStage, ++processed, gallery.size());
+    }
+    std::partial_sort(imageScores.begin(), imageScores.begin() + qMin(limit, imageScores.size()), imageScores.end(), [](const auto &a, const auto &b){
+        if (a.first == b.first) return a.second.path < b.second.path;
+        return a.first > b.first;
+    });
+
+    for (int i = 0; i < imageScores.size() && i < limit; ++i)
+        result.images.append(std::move(imageScores[i].second));
+    job.addResult(std::move(result));
+}
+
+void LlmPromptWidget::applyCandidates(CandidateResults result)
+{
     const bool hadPreviousLoraCandidates = (ui->listLoraCandidates->count() > 0);
     const bool hadPreviousImageCandidates = (ui->listImageCandidates->count() > 0);
 
@@ -2884,57 +3008,14 @@ void LlmPromptWidget::onRefreshCandidatesClicked()
         previouslyCheckedImageCandidates.insert(path, {item->text(), item->data(Qt::UserRole + 1).toString()});
     }
 
+    const QSignalBlocker blockLoras(ui->listLoraCandidates);
+    const QSignalBlocker blockImages(ui->listImageCandidates);
     ui->listLoraCandidates->clear();
     ui->listImageCandidates->clear();
 
-    QStringList keywords = extractKeywords();
-    QString oldTarget;
-    QString newTarget;
-    parseReplaceInstruction(&oldTarget, &newTarget);
-    QString newTargetNorm = normalizeLooseText(newTarget);
-    const int limit = ui->spinCandidateLimit->value();
-
-    QList<QPair<int, QString>> loraScores;
-    for (const QString &path : collectLocalLoraFiles()) {
-        QString baseName = QFileInfo(path).completeBaseName();
-        LoraMetadataInfo meta = readLoraMetadata(path);
-        int score = 0;
-        QString baseNorm = normalizeLooseText(baseName);
-        QString displayNorm = normalizeLooseText(meta.displayName);
-        if (!newTargetNorm.isEmpty()) {
-            if (baseNorm.contains(newTargetNorm) || displayNorm.contains(newTargetNorm)) score += 20;
-            for (const QString &word : meta.triggerWords) {
-                if (normalizeLooseText(word).contains(newTargetNorm)) score += 10;
-            }
-            for (const QString &word : meta.customTriggerWords) {
-                if (normalizeLooseText(word).contains(newTargetNorm)) score += 10;
-            }
-        }
-
-        for (const QString &keyword : keywords) {
-            if (baseName.contains(keyword, Qt::CaseInsensitive)) score += 2;
-            if (path.contains(keyword, Qt::CaseInsensitive)) score += 1;
-            for (const QString &word : meta.triggerWords) {
-                if (word.contains(keyword, Qt::CaseInsensitive) || keyword.contains(word, Qt::CaseInsensitive)) score += 3;
-            }
-            for (const QString &word : meta.customTriggerWords) {
-                if (word.contains(keyword, Qt::CaseInsensitive) || keyword.contains(word, Qt::CaseInsensitive)) score += 3;
-            }
-            for (const QString &prompt : meta.previewPrompts) {
-                if (prompt.contains(keyword, Qt::CaseInsensitive)) score += 2;
-            }
-        }
-        if (keywords.isEmpty()) score = 1;
-        if (score > 0) loraScores.append(qMakePair(score, path));
-    }
-    std::sort(loraScores.begin(), loraScores.end(), [](const auto &a, const auto &b){
-        if (a.first == b.first) return a.second < b.second;
-        return a.first > b.first;
-    });
-
-    for (int i = 0; i < loraScores.size() && i < limit; ++i) {
-        QString path = loraScores[i].second;
-        LoraMetadataInfo meta = readLoraMetadata(path);
+    for (int i = 0; i < result.loras.size(); ++i) {
+        const auto &meta = result.loras.at(i);
+        const QString &path = meta.filePath;
         const bool autoCheck = ui->chkAutoContext->isChecked() && !hadPreviousLoraCandidates && i < 3;
         const bool checked = previouslyCheckedLoraPaths.contains(path) || autoCheck;
         ui->listLoraCandidates->addItem(createLoraCandidateItem(path, meta, checked));
@@ -2949,28 +3030,13 @@ void LlmPromptWidget::onRefreshCandidatesClicked()
     };
 
     for (const QString &path : std::as_const(previouslyCheckedLoraPaths)) {
-        if (path.isEmpty() || listContainsPath(ui->listLoraCandidates, path) || !QFileInfo::exists(path)) continue;
-        LoraMetadataInfo meta = readLoraMetadata(path);
+        if (path.isEmpty() || listContainsPath(ui->listLoraCandidates, path) || !result.previousLoras.contains(path)) continue;
+        const auto &meta = result.previousLoras.constFind(path).value();
         ui->listLoraCandidates->addItem(createLoraCandidateItem(path, meta, true));
     }
 
-    QList<QPair<int, GalleryCacheItem>> imageScores;
-    for (const GalleryCacheItem &item : loadGalleryCache()) {
-        int score = 0;
-        for (const QString &keyword : keywords) {
-            if (item.prompt.contains(keyword, Qt::CaseInsensitive)) score += 2;
-            if (item.path.contains(keyword, Qt::CaseInsensitive)) score += 1;
-        }
-        if (keywords.isEmpty()) score = 1;
-        if (score > 0) imageScores.append(qMakePair(score, item));
-    }
-    std::sort(imageScores.begin(), imageScores.end(), [](const auto &a, const auto &b){
-        if (a.first == b.first) return a.second.path < b.second.path;
-        return a.first > b.first;
-    });
-
-    for (int i = 0; i < imageScores.size() && i < limit; ++i) {
-        const GalleryCacheItem &item = imageScores[i].second;
+    for (int i = 0; i < result.images.size(); ++i) {
+        const GalleryCacheItem &item = result.images.at(i);
         QString label = QFileInfo(item.path).fileName();
         if (!item.prompt.isEmpty()) {
             label += " | " + item.prompt.left(80);

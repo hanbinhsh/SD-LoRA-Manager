@@ -1,5 +1,6 @@
 #include "utils/applanguage.h"
 #include "tagbrowserwidget.h"
+#include "utils/taskprogress.h"
 #include "widgets/tagsearchproxymodel.h"
 #include "styleconstants.h"
 #include "tableviewstylehelper.h"
@@ -35,22 +36,13 @@
 #include <QTextStream>
 #include <QShowEvent>
 #include <QSpinBox>
-#include <QStandardItemModel>
+#include "tagbrowsermodels.h"
 #include <QTimer>
 #include <QVBoxLayout>
 #include <algorithm>
 #include <QSignalBlocker>
 
 namespace {
-
-enum TranslationItemRole {
-    SourcePathRole = Qt::UserRole + 20,
-    SourceRowRole,
-    OriginalTagRole,
-    OriginalCategoryRole,
-    OriginalTranslationRole,
-    OriginalCountRole
-};
 
 bool sameTranslationFields(const TagTranslationRow &left, const TagTranslationRow &right)
 {
@@ -73,12 +65,12 @@ TagTranslationRow toTagTranslationRow(const TranslationCsvEntry &entry,
     return row;
 }
 
-QVector<TagTranslationRow> readCsvRowsWorker(const QString &csvPath)
+QVector<TagTranslationRow> readCsvRowsWorker(const QString &csvPath, const TranslationCsv::LineProgress &progress = {})
 {
     QVector<TagTranslationRow> rows;
     if (csvPath.isEmpty() || !QFile::exists(csvPath)) return rows;
 
-    const QVector<TranslationCsvEntry> entries = TranslationCsv::readFile(csvPath);
+    const QVector<TranslationCsvEntry> entries = TranslationCsv::readFile(csvPath, progress);
     const QString sourcePath = QFileInfo(csvPath).absoluteFilePath();
     rows.reserve(entries.size());
     for (int i = 0; i < entries.size(); ++i) {
@@ -88,12 +80,18 @@ QVector<TagTranslationRow> readCsvRowsWorker(const QString &csvPath)
     return rows;
 }
 
-QVector<TagTranslationRow> readMergedCsvRowsWorker(const QStringList &csvPaths)
+QVector<TagTranslationRow> readMergedCsvRowsWorker(const QStringList &csvPaths,
+                                                  const std::function<void(int, int)> &progress = {})
 {
     QVector<TagTranslationRow> merged;
     QSet<QString> seen;
-    for (const QString &path : csvPaths) {
-        const QVector<TagTranslationRow> rows = readCsvRowsWorker(path);
+    for (int i = 0; i < csvPaths.size(); ++i) {
+        TranslationCsv::LineProgress lines;
+        if (progress) {
+            progress(i + 1, 0);
+            lines = [&, i](int count) { progress(i + 1, count); };
+        }
+        const auto rows = readCsvRowsWorker(csvPaths.at(i), lines);
         for (const TagTranslationRow &row : rows) {
             const QString key = row.tag.trimmed().toCaseFolded();
             if (key.isEmpty() || seen.contains(key)) continue;
@@ -118,10 +116,10 @@ QHash<QString, TagTranslationInfo> readMergedTranslationInfosWorker(const QStrin
     return infos;
 }
 
-QVector<UserTagUsageRow> readUserTagRowsWorker(const QString &cachePath, int scope)
+QVector<UserTagUsageRow> readUserTagRowsWorker(const QString &cachePath, int scope, const TagUsage::Progress &progress)
 {
     QVector<UserTagUsageRow> rows;
-    for (const TagUsage::Row &source : TagUsage::readCache(cachePath, static_cast<TagUsage::Scope>(scope)).rows(scope)) {
+    for (const TagUsage::Row &source : TagUsage::readCache(cachePath, static_cast<TagUsage::Scope>(scope), progress).rows(scope)) {
         UserTagUsageRow row;
         row.tag = source.tag;
         row.kind = source.kind;
@@ -135,16 +133,13 @@ QVector<UserTagUsageRow> readUserTagRowsWorker(const QString &cachePath, int sco
 TagBrowserWidget::TagBrowserWidget(QWidget *parent)
     : QWidget(parent)
     , ui(new Ui::TagBrowserWidget)
-    , m_model(new QStandardItemModel(this))
+    , m_model(new TranslationRowsModel({AppText::tr("Tag"), AppText::tr("类别"), AppText::tr("翻译"), AppText::tr("优先级")}, this))
     , m_proxy(new TagSearchProxyModel(this))
-    , m_userTagModel(new QStandardItemModel(this))
+    , m_userTagModel(new UserTagRowsModel({AppText::tr("Tag"), AppText::tr("类型"), AppText::tr("类别"), AppText::tr("翻译"), AppText::tr("优先级"), AppText::tr("使用次数")}, this))
     , m_userTagProxy(new TagSearchProxyModel(this))
 {
     ui->setupUi(this);
     setStyleSheet(AppStyle::loadToolPageQss());
-
-    m_model->setColumnCount(4);
-    m_model->setHorizontalHeaderLabels({AppText::tr("Tag"), AppText::tr("类别"), AppText::tr("翻译"), AppText::tr("优先级")});
 
     m_proxy->setSearchColumns(0, 2);
     m_proxy->setSourceModel(m_model);
@@ -175,9 +170,6 @@ TagBrowserWidget::TagBrowserWidget(QWidget *parent)
     tagHeader->setSectionResizeMode(3, QHeaderView::Fixed);
 
     ui->tableTags->setSortingEnabled(false);
-
-    m_userTagModel->setColumnCount(6);
-    m_userTagModel->setHorizontalHeaderLabels({AppText::tr("Tag"), AppText::tr("类型"), AppText::tr("类别"), AppText::tr("翻译"), AppText::tr("优先级"), AppText::tr("使用次数")});
 
     m_userTagProxy->setSearchColumns(0, 3);
     m_userTagProxy->setSourceModel(m_userTagModel);
@@ -262,56 +254,15 @@ TagBrowserWidget::TagBrowserWidget(QWidget *parent)
     connect(ui->btnSave, &QPushButton::clicked, this, &TagBrowserWidget::onSaveClicked);
     connect(ui->comboTranslationSource, QOverload<int>::of(&QComboBox::currentIndexChanged),
             this, &TagBrowserWidget::onTranslationSourceChanged);
-    connect(m_model, &QStandardItemModel::itemChanged, this, [this](QStandardItem *item) {
-        if (!item) return;
-        {
-            QSignalBlocker blocker(m_model);
-            if (item->column() == 3) {
-                bool ok = false;
-                const int numericValue = item->text().trimmed().toInt(&ok);
-                item->setData(ok ? numericValue : 0, Qt::UserRole);
-            } else {
-                item->setData(item->text(), Qt::UserRole);
-            }
-        }
-        onModelChanged(item->row());
+    connect(m_model, &QAbstractItemModel::dataChanged, this, [this](const QModelIndex &index) {
+        onModelChanged(index.row());
     });
-
-    m_batchAppendTimer = new QTimer(this);
-    m_batchAppendTimer->setInterval(0);
-    connect(m_batchAppendTimer, &QTimer::timeout, this, &TagBrowserWidget::appendPendingRowsBatch);
-
     updateStatusLabel();
     updateUserTagStatusLabel();
 }
 
 TagBrowserWidget::~TagBrowserWidget()
 {
-    if (m_batchAppendTimer) m_batchAppendTimer->stop();
-    ++m_loadGeneration;
-    if (m_loadWatcher) {
-        m_loadWatcher->disconnect(this);
-        m_loadWatcher->cancel();
-        m_loadWatcher->waitForFinished();
-        delete m_loadWatcher;
-        m_loadWatcher = nullptr;
-    }
-    ++m_effectiveInfoGeneration;
-    if (m_effectiveInfoWatcher) {
-        m_effectiveInfoWatcher->disconnect(this);
-        m_effectiveInfoWatcher->cancel();
-        m_effectiveInfoWatcher->waitForFinished();
-        delete m_effectiveInfoWatcher;
-        m_effectiveInfoWatcher = nullptr;
-    }
-    ++m_userTagLoadGeneration;
-    if (m_userTagWatcher) {
-        m_userTagWatcher->disconnect(this);
-        m_userTagWatcher->cancel();
-        m_userTagWatcher->waitForFinished();
-        delete m_userTagWatcher;
-        m_userTagWatcher = nullptr;
-    }
     delete ui;
 }
 
@@ -351,7 +302,7 @@ void TagBrowserWidget::setMergedTranslationMap(const QHash<QString, QString> *ma
 void TagBrowserWidget::showEvent(QShowEvent *event)
 {
     QWidget::showEvent(event);
-    if (ui->tabWidgetTagBrowser->currentWidget() == ui->tabTranslation && (!m_csvLoaded || ui->tableTags->model() == nullptr)) {
+    if (ui->tabWidgetTagBrowser->currentWidget() == ui->tabTranslation && !m_csvLoaded && !m_loading) {
         loadCsv();
     } else if (ui->tabWidgetTagBrowser->currentWidget() == ui->tabUserTags && !m_userTagsLoaded && !m_userTagsLoading) {
         loadUserTags();
@@ -365,7 +316,7 @@ void TagBrowserWidget::ensureCsvLoadedForEditing()
     loadCsv();
 }
 
-void TagBrowserWidget::setLoadingState(bool loading, const QString &message)
+void TagBrowserWidget::setLoadingState(bool loading)
 {
     m_loading = loading;
     ui->tableTags->setEnabled(!loading);
@@ -378,7 +329,7 @@ void TagBrowserWidget::setLoadingState(bool loading, const QString &message)
     ui->btnSave->setEnabled(!loading);
     ui->lblEmptyState->setVisible(loading || m_model->rowCount() == 0);
     if (loading) {
-        ui->lblEmptyState->setText(message.isEmpty() ? AppText::tr("正在加载词表，请稍候...") : message);
+        ui->lblEmptyState->setText(AppText::tr("正在加载词表，请稍候..."));
         ui->lblStatus->setText(AppText::tr("词表加载中..."));
     }
 }
@@ -388,11 +339,8 @@ void TagBrowserWidget::loadCsv()
     m_csvLoaded = false;
     m_dirtyTranslationRows.clear();
     ++m_loadGeneration;
-    m_pendingRows.clear();
-    m_pendingRowIndex = 0;
-    if (m_batchAppendTimer) m_batchAppendTimer->stop();
     const int generation = m_loadGeneration;
-    m_model->removeRows(0, m_model->rowCount());
+    m_model->load({}, m_mergedSource);
     m_proxy->setSearchText(QString());
     m_proxy->sort(-1);
 
@@ -406,26 +354,29 @@ void TagBrowserWidget::loadCsv()
     }
 
     if (sourcePaths.isEmpty()) {
-        m_loading = false;
+        m_csvLoaded = true;
+        setLoadingState(false);
         m_dirty = false;
         if (m_proxy) m_proxy->invalidate();
         updateStatusLabel();
         return;
     }
 
-    setLoadingState(true, "正在加载词表，请稍候...");
+    setLoadingState(true);
     const QString csvPath = m_csvPath;
     const bool mergedSource = m_mergedSource;
 
     if (m_loadWatcher) {
         m_loadWatcher->disconnect(this);
         m_loadWatcher->cancel();
-        m_loadWatcher->waitForFinished();
-        delete m_loadWatcher;
+        m_loadWatcher->deleteLater();
         m_loadWatcher = nullptr;
     }
 
     m_loadWatcher = new QFutureWatcher<QVector<TagTranslationRow>>(this);
+    connect(m_loadWatcher, &QFutureWatcherBase::progressTextChanged, this, [this, generation](const QString &text) {
+        if (m_loading && generation == m_loadGeneration && !text.isEmpty()) ui->lblStatus->setText(text);
+    });
     connect(m_loadWatcher, &QFutureWatcher<QVector<TagTranslationRow>>::finished, this, [this, generation, csvPath, mergedSource]() {
         if (!m_loadWatcher) return;
         const QVector<TagTranslationRow> rows = m_loadWatcher->result();
@@ -436,101 +387,33 @@ void TagBrowserWidget::loadCsv()
             return;
         }
 
-        m_model->removeRows(0, m_model->rowCount());
-        m_pendingRows = rows;
-        m_pendingRowIndex = 0;
-        ui->lblEmptyState->setText(AppText::tr("已读取 %1 条记录，正在填充表格...").arg(rows.size()));
-        if (m_batchAppendTimer) {
-            m_batchAppendTimer->start();
-        } else {
-            appendPendingRowsBatch();
-        }
+        m_model->load(rows, mergedSource);
+        m_dirty = false;
+        m_csvLoaded = true;
+        m_proxy->setMatchMode(ui->comboSearchMatchMode->currentIndex());
+        m_proxy->setSearchText(ui->editSearch->text());
+        resetTagSort();
+        setLoadingState(false);
+        updateStatusLabel();
     });
 
-    m_loadWatcher->setFuture(QtConcurrent::run([sourcePaths, mergedSource]() {
-        return mergedSource ? readMergedCsvRowsWorker(sourcePaths) : readCsvRowsWorker(sourcePaths.value(0));
-    }));
-}
-
-void TagBrowserWidget::appendPendingRowsBatch()
-{
-    if (!m_loading) {
-        if (m_batchAppendTimer) m_batchAppendTimer->stop();
-        return;
-    }
-
-    constexpr int kRowsPerBatch = 300;
-    const int end = qMin(m_pendingRowIndex + kRowsPerBatch, m_pendingRows.size());
-    for (; m_pendingRowIndex < end; ++m_pendingRowIndex) {
-        const auto &rowData = m_pendingRows[m_pendingRowIndex];
-
-        QStandardItem *tagItem = new QStandardItem(rowData.tag);
-        QStandardItem *categoryItem = new QStandardItem(rowData.category);
-        QStandardItem *translationItem = new QStandardItem(rowData.translation);
-        QStandardItem *countItem = new QStandardItem(rowData.count);
-
-        tagItem->setData(rowData.tag, Qt::UserRole);
-        categoryItem->setData(rowData.category, Qt::UserRole);
-        translationItem->setData(rowData.translation, Qt::UserRole);
-
-        bool ok = false;
-        const int countValue = rowData.count.toInt(&ok);
-        countItem->setData(ok ? countValue : 0, Qt::UserRole);
-
-        tagItem->setData(rowData.sourcePath, SourcePathRole);
-        tagItem->setData(rowData.sourceRow, SourceRowRole);
-        tagItem->setData(rowData.tag, OriginalTagRole);
-        tagItem->setData(rowData.category, OriginalCategoryRole);
-        tagItem->setData(rowData.translation, OriginalTranslationRole);
-        tagItem->setData(rowData.count, OriginalCountRole);
-
-        if (!rowData.sourcePath.isEmpty()) {
-            const QString sourceTip = QString("来源词表：%1\n%2")
-                                          .arg(QFileInfo(rowData.sourcePath).fileName(), rowData.sourcePath);
-            tagItem->setToolTip(sourceTip);
-            categoryItem->setToolTip(sourceTip);
-            translationItem->setToolTip(sourceTip);
-            countItem->setToolTip(sourceTip);
+    m_loadWatcher->setFuture(QtConcurrent::run([sourcePaths, mergedSource](QPromise<QVector<TagTranslationRow>> &job) {
+        TaskProgress progress(job);
+        const auto report = [&](int file, int lines) {
+            progress.report(AppText::tr("正在读取词表 %1 / %2，已读行数：").arg(file).arg(sourcePaths.size()), lines);
+        };
+        if (mergedSource) job.addResult(readMergedCsvRowsWorker(sourcePaths, report));
+        else {
+            report(1, 0);
+            job.addResult(readCsvRowsWorker(sourcePaths.first(), [&](int count) { report(1, count); }));
         }
-
-        QList<QStandardItem*> row;
-        row << tagItem << categoryItem << translationItem << countItem;
-        m_model->appendRow(row);
-    }
-
-    if (m_pendingRowIndex < m_pendingRows.size()) {
-        ui->lblEmptyState->setText(AppText::tr("正在填充表格... %1 / %2").arg(m_pendingRowIndex).arg(m_pendingRows.size()));
-        return;
-    }
-
-    if (m_batchAppendTimer) m_batchAppendTimer->stop();
-    m_pendingRows.clear();
-    m_pendingRowIndex = 0;
-    m_dirty = false;
-    m_csvLoaded = true;
-    m_loading = false;
-
-    m_proxy->setMatchMode(ui->comboSearchMatchMode->currentIndex());
-    m_proxy->setSearchText(ui->editSearch->text());
-    resetTagSort();
-    if (m_userTagsLoaded) {
-        updateUserTagTranslations();
-        updateUserTagStatusLabel();
-    }
-    ui->tableTags->setVisible(true);
-    ui->tableTags->setEnabled(true);
-    ui->tableTags->reset();
-    ui->tableTags->viewport()->update();
-    setLoadingState(false);
-    updateStatusLabel();
+    }));
 }
 
 void TagBrowserWidget::updateStatusLabel()
 {
     if (m_loading) {
-        ui->lblStatus->setText(AppText::tr("词表加载中..."));
         ui->lblEmptyState->setVisible(true);
-        ui->tableTags->setMinimumHeight(220);
         return;
     }
 
@@ -568,7 +451,7 @@ void TagBrowserWidget::updateStatusLabel()
     ui->lblStatus->setText(status);
     bool empty = (m_model->rowCount() == 0);
     ui->lblEmptyState->setVisible(empty);
-    ui->tableTags->setMinimumHeight(empty ? 220 : 0);
+    ui->tableTags->setVisible(!empty);
     updateTranslationEditingState();
 }
 
@@ -606,33 +489,29 @@ TagTranslationInfo TagBrowserWidget::translationInfoForTag(const QString &tag) c
 
 void TagBrowserWidget::updateUserTagTranslations()
 {
-    for (int row = 0; row < m_userTagModel->rowCount(); ++row) {
-        const QString tag = m_userTagModel->item(row, 0) ? m_userTagModel->item(row, 0)->text() : QString();
-        const TagTranslationInfo info = translationInfoForTag(tag);
+    if (!m_userTagsLoaded) return;
+    m_userTagModel->updateTranslations([this](const QString &tag) { return translationInfoForTag(tag); });
+    // Dynamic sorting is off so edits do not move a row while the user types.
+    if (m_userTagProxy->sortColumn() >= 2 && m_userTagProxy->sortColumn() <= 4) m_userTagProxy->invalidate();
+}
 
-        QStandardItem *categoryItem = m_userTagModel->item(row, 2);
-        QStandardItem *translationItem = m_userTagModel->item(row, 3);
-        QStandardItem *priorityItem = m_userTagModel->item(row, 4);
-
-        if (categoryItem) {
-            categoryItem->setText(info.category);
-            categoryItem->setData(info.category, Qt::UserRole);
-        }
-
-        if (translationItem) {
-            translationItem->setText(info.translation);
-            translationItem->setData(info.translation, Qt::UserRole);
-        }
-
-        if (priorityItem) {
-            priorityItem->setText(info.priority);
-            bool ok = false;
-            const int value = info.priority.toInt(&ok);
-            priorityItem->setData(ok ? value : 0, Qt::UserRole);
-        }
+void TagBrowserWidget::applyUserTagScope()
+{
+    if (!m_userTagsLoaded) return;
+    const int scope = ui->comboUserTagScope->currentIndex();
+    QVector<UserTagUsageRow> rows;
+    rows.reserve(m_allUserTagRows.size());
+    for (const auto &entry : std::as_const(m_allUserTagRows)) {
+        if ((scope == 0 && entry.kind == "负面") || (scope == 1 && entry.kind == "正面")) continue;
+        auto row = entry;
+        const auto info = translationInfoForTag(row.tag);
+        row.category = info.category;
+        row.translation = info.translation;
+        row.priority = info.priority;
+        rows.append(std::move(row));
     }
-
-    if (m_userTagProxy) m_userTagProxy->invalidate();
+    m_userTagModel->replace(std::move(rows));
+    updateUserTagStatusLabel();
 }
 
 void TagBrowserWidget::updateUserTagStatusLabel()
@@ -660,6 +539,10 @@ void TagBrowserWidget::updateUserTagStatusLabel()
 
 void TagBrowserWidget::loadUserTags()
 {
+    if (!m_userTagsRequested) {
+        m_userTagsRequested = true;
+        reloadEffectiveTranslationInfos();
+    }
     ++m_userTagLoadGeneration;
     const int generation = m_userTagLoadGeneration;
     m_userTagsLoading = true;
@@ -667,20 +550,21 @@ void TagBrowserWidget::loadUserTags()
 
     ui->tableUserTags->setSortingEnabled(false);
 
-    m_userTagModel->removeRows(0, m_userTagModel->rowCount());
     updateUserTagStatusLabel();
 
     if (m_userTagWatcher) {
         m_userTagWatcher->disconnect(this);
         m_userTagWatcher->cancel();
-        m_userTagWatcher->waitForFinished();
-        delete m_userTagWatcher;
+        m_userTagWatcher->deleteLater();
         m_userTagWatcher = nullptr;
     }
 
     const QString cachePath = qApp->applicationDirPath() + "/config/user_gallery_cache.json";
-    const int scope = ui->comboUserTagScope->currentIndex();
     m_userTagWatcher = new QFutureWatcher<QVector<UserTagUsageRow>>(this);
+    observeCount(m_userTagWatcher, this, [this, generation](int done, int total) {
+        if (generation == m_userTagLoadGeneration && m_userTagsLoading)
+            ui->lblUserTagStatus->setText(AppText::tr("正在统计图库记录：%1 / %2").arg(done).arg(total));
+    });
     connect(m_userTagWatcher, &QFutureWatcher<QVector<UserTagUsageRow>>::finished, this, [this, generation]() {
         if (!m_userTagWatcher) return;
         const QVector<UserTagUsageRow> rows = m_userTagWatcher->result();
@@ -688,45 +572,10 @@ void TagBrowserWidget::loadUserTags()
         m_userTagWatcher = nullptr;
         if (generation != m_userTagLoadGeneration) return;
 
-        m_userTagModel->removeRows(0, m_userTagModel->rowCount());
-
-        for (const auto &rowData : rows) {
-            const QString tag = rowData.tag;
-            const int count = rowData.count;
-            const TagTranslationInfo info = translationInfoForTag(tag);
-
-            QList<QStandardItem*> row;
-
-            QStandardItem *tagItem = new QStandardItem(tag);
-            QStandardItem *kindItem = new QStandardItem(AppText::display(rowData.kind));
-            QStandardItem *categoryItem = new QStandardItem(info.category);
-            QStandardItem *translationItem = new QStandardItem(info.translation);
-            QStandardItem *priorityItem = new QStandardItem(info.priority);
-            QStandardItem *countItem = new QStandardItem(QString::number(count));
-
-            tagItem->setData(tag, Qt::UserRole);
-            kindItem->setData(rowData.kind == "负面" ? 1 : 0, Qt::UserRole);
-            categoryItem->setData(info.category, Qt::UserRole);
-            translationItem->setData(info.translation, Qt::UserRole);
-
-            bool priorityOk = false;
-            const int priorityValue = info.priority.toInt(&priorityOk);
-            priorityItem->setData(priorityOk ? priorityValue : 0, Qt::UserRole);
-
-            countItem->setData(count, Qt::UserRole);
-
-            row << tagItem
-                << kindItem
-                << categoryItem
-                << translationItem
-                << priorityItem
-                << countItem;
-
-            m_userTagModel->appendRow(row);
-        }
-
+        m_allUserTagRows = rows;
         m_userTagsLoading = false;
         m_userTagsLoaded = true;
+        applyUserTagScope();
         m_userTagProxy->setMatchMode(ui->comboUserTagSearchMatchMode->currentIndex());
         m_userTagProxy->setSearchText(ui->editUserTagSearch->text());
 
@@ -738,8 +587,8 @@ void TagBrowserWidget::loadUserTags()
         updateUserTagStatusLabel();
     });
 
-    m_userTagWatcher->setFuture(QtConcurrent::run([cachePath, scope]() {
-        return readUserTagRowsWorker(cachePath, scope);
+    m_userTagWatcher->setFuture(QtConcurrent::run([cachePath](QPromise<QVector<UserTagUsageRow>> &job) {
+        job.addResult(readUserTagRowsWorker(cachePath, TagUsage::Both, taskCounter(job)));
     }));
 }
 
@@ -1103,7 +952,8 @@ void TagBrowserWidget::onUserTagScopeChanged(int index)
 {
     Q_UNUSED(index);
     if (m_userTagsLoading) return;
-    if (m_userTagsLoaded || ui->tabWidgetTagBrowser->currentWidget() == ui->tabUserTags) {
+    if (m_userTagsLoaded) applyUserTagScope();
+    else if (ui->tabWidgetTagBrowser->currentWidget() == ui->tabUserTags) {
         loadUserTags();
     }
 }
@@ -1125,20 +975,7 @@ void TagBrowserWidget::onAddRowClicked()
     if (m_loading || m_mergedSource) return;
     ensureCsvLoadedForEditing();
 
-    QStandardItem *tagItem = new QStandardItem();
-    QStandardItem *categoryItem = new QStandardItem();
-    QStandardItem *translationItem = new QStandardItem();
-    QStandardItem *countItem = new QStandardItem();
-
-    tagItem->setData(QString(), Qt::UserRole);
-    categoryItem->setData(QString(), Qt::UserRole);
-    translationItem->setData(QString(), Qt::UserRole);
-    countItem->setData(0, Qt::UserRole);
-
-    QList<QStandardItem*> row;
-    row << tagItem << categoryItem << translationItem << countItem;
-
-    m_model->appendRow(row);
+    m_model->appendBlank();
 
     QModelIndex sourceIndex = m_model->index(m_model->rowCount() - 1, 0);
     QModelIndex proxyIndex = m_proxy->mapFromSource(sourceIndex);
@@ -1197,7 +1034,7 @@ bool TagBrowserWidget::saveCurrentCsv()
     QVector<TagTranslationRow> rows;
     rows.reserve(m_model->rowCount());
     for (int row = 0; row < m_model->rowCount(); ++row) {
-        rows.append(modelTranslationRow(row));
+        rows.append(m_model->at(row));
     }
 
     QString errorMessage;
@@ -1262,47 +1099,9 @@ bool TagBrowserWidget::writeTranslationRows(const QString &path,
     return true;
 }
 
-TagTranslationRow TagBrowserWidget::modelTranslationRow(int row) const
-{
-    TagTranslationRow result;
-    result.tag = m_model->item(row, 0) ? m_model->item(row, 0)->text().trimmed() : QString();
-    result.category = m_model->item(row, 1) ? m_model->item(row, 1)->text().trimmed() : QString();
-    result.translation = m_model->item(row, 2) ? m_model->item(row, 2)->text().trimmed() : QString();
-    result.count = m_model->item(row, 3) ? m_model->item(row, 3)->text().trimmed() : QString();
-    if (QStandardItem *tagItem = m_model->item(row, 0)) {
-        result.sourcePath = tagItem->data(SourcePathRole).toString();
-        result.sourceRow = tagItem->data(SourceRowRole).toInt();
-    }
-    return result;
-}
-
-bool TagBrowserWidget::mergedModelRowChanged(int row) const
-{
-    QStandardItem *tagItem = m_model->item(row, 0);
-    if (!tagItem || tagItem->data(SourcePathRole).toString().isEmpty()) return false;
-    TagTranslationRow original;
-    original.tag = tagItem->data(OriginalTagRole).toString();
-    original.category = tagItem->data(OriginalCategoryRole).toString();
-    original.translation = tagItem->data(OriginalTranslationRole).toString();
-    original.count = tagItem->data(OriginalCountRole).toString();
-    return !sameTranslationFields(modelTranslationRow(row), original);
-}
-
 int TagBrowserWidget::mergedDirtyRowCount() const
 {
     return m_mergedSource ? m_dirtyTranslationRows.size() : (m_dirty ? 1 : 0);
-}
-
-void TagBrowserWidget::updateMergedRowSnapshot(int row, int sourceRow)
-{
-    QStandardItem *tagItem = m_model->item(row, 0);
-    if (!tagItem) return;
-    const TagTranslationRow current = modelTranslationRow(row);
-    tagItem->setData(sourceRow, SourceRowRole);
-    tagItem->setData(current.tag, OriginalTagRole);
-    tagItem->setData(current.category, OriginalCategoryRole);
-    tagItem->setData(current.translation, OriginalTranslationRole);
-    tagItem->setData(current.count, OriginalCountRole);
 }
 
 bool TagBrowserWidget::saveMergedCsvChanges()
@@ -1316,16 +1115,10 @@ bool TagBrowserWidget::saveMergedCsvChanges()
 
     QMap<QString, QVector<Patch>> patchesByPath;
     for (int row : std::as_const(m_dirtyTranslationRows)) {
-        QStandardItem *tagItem = m_model->item(row, 0);
         Patch patch;
         patch.modelRow = row;
-        patch.current = modelTranslationRow(row);
-        patch.original.tag = tagItem->data(OriginalTagRole).toString();
-        patch.original.category = tagItem->data(OriginalCategoryRole).toString();
-        patch.original.translation = tagItem->data(OriginalTranslationRole).toString();
-        patch.original.count = tagItem->data(OriginalCountRole).toString();
-        patch.original.sourcePath = patch.current.sourcePath;
-        patch.original.sourceRow = patch.current.sourceRow;
+        patch.current = m_model->at(row);
+        patch.original = m_model->original(row);
         patchesByPath[QFileInfo(patch.current.sourcePath).absoluteFilePath()].append(patch);
     }
 
@@ -1397,7 +1190,7 @@ bool TagBrowserWidget::saveMergedCsvChanges()
         savedPaths.append(path);
         QSignalBlocker blocker(m_model);
         for (const Patch &patch : std::as_const(patches)) {
-            updateMergedRowSnapshot(patch.modelRow, patch.targetRow);
+            m_model->markSaved(patch.modelRow, patch.targetRow);
             m_dirtyTranslationRows.remove(patch.modelRow);
         }
     }
@@ -1456,13 +1249,11 @@ void TagBrowserWidget::applyTranslationSourceIndex(int index)
     m_dirtyTranslationRows.clear();
     m_loading = false;
     m_csvLoaded = false;
-    m_pendingRows.clear();
-    m_pendingRowIndex = 0;
-    if (m_batchAppendTimer) m_batchAppendTimer->stop();
-    m_model->removeRows(0, m_model->rowCount());
+    ++m_loadGeneration;
+    m_model->load({}, m_mergedSource);
     if (m_proxy) m_proxy->invalidate();
     updateTranslationEditingState();
-    if (isVisible()) loadCsv();
+    if (isVisible() && ui->tabWidgetTagBrowser->currentWidget() == ui->tabTranslation) loadCsv();
     else updateStatusLabel();
 }
 
@@ -1479,6 +1270,7 @@ void TagBrowserWidget::updateTranslationEditingState()
 
 void TagBrowserWidget::reloadEffectiveTranslationInfos()
 {
+    if (!m_userTagsRequested) return;
     QStringList activePaths;
     for (const TagTranslationSource &source : std::as_const(m_translationSources)) {
         if (source.enabled && QFile::exists(source.path)) activePaths.append(source.path);
@@ -1507,7 +1299,7 @@ void TagBrowserWidget::onModelChanged(int row)
 {
     if (m_loading) return;
     if (m_mergedSource) {
-        if (mergedModelRowChanged(row)) m_dirtyTranslationRows.insert(row);
+        if (!sameTranslationFields(m_model->at(row), m_model->original(row))) m_dirtyTranslationRows.insert(row);
         else m_dirtyTranslationRows.remove(row);
         m_dirty = !m_dirtyTranslationRows.isEmpty();
     } else {

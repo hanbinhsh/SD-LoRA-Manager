@@ -7,6 +7,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
+#include <utility>
 
 namespace ModelImageMatcher {
 namespace {
@@ -23,8 +24,10 @@ static QString normalizeLoraNameForMatch(QString name)
 
     static QRegularExpression bracketSuffix("\\s*\\[[^\\]]+\\]\\s*$");
     name.remove(bracketSuffix);
-    name.replace(QRegularExpression("\\s+"), "_");
-    name.replace(QRegularExpression("_+"), "_");
+    static const QRegularExpression whitespace("\\s+");
+    static const QRegularExpression underscores("_+");
+    name.replace(whitespace, "_");
+    name.replace(underscores, "_");
     return name.trimmed().toCaseFolded();
 }
 
@@ -112,7 +115,8 @@ static QString normalizeSummaryHashForMatch(QString hash)
 {
     hash = hash.trimmed();
     if (hash.isEmpty()) return QString();
-    hash.remove(QRegularExpression("[^A-Fa-f0-9]"));
+    static const QRegularExpression nonHex("[^A-Fa-f0-9]");
+    hash.remove(nonHex);
     return hash.toLower();
 }
 
@@ -379,7 +383,7 @@ QString safetensorsInternalName(const QString &path)
     return meta.value("ss_output_name").toString().trimmed();
 }
 
-ModelUsageCandidate buildCandidate(const ModelUsageInput &model)
+ModelUsageCandidate buildCandidate(const ModelUsageInput &model, bool readHashes)
 {
     ModelUsageCandidate candidate;
     candidate.filePath = model.filePath;
@@ -401,6 +405,7 @@ ModelUsageCandidate buildCandidate(const ModelUsageInput &model)
         addLoraNameVariantsWorker(internalName, candidate.normalizedCheckpointNames);
     }
 
+    if (!readHashes) return candidate;
     const QFileInfo fi(model.filePath);
     const QString modelDir = fi.absolutePath();
     const QString modelBaseName = model.baseName.isEmpty() ? fi.completeBaseName() : model.baseName;
@@ -507,25 +512,64 @@ bool matches(const ModelUsageCandidate &model, const CachedImageUsageInfo &image
 
 QList<ModelUsageStatResult> calculateUsage(const QList<ModelUsageInput> &models,
                                           const QMap<QString, UserImageInfo> &cache,
-                                          int matchMode, bool comfyNameFallback)
+                                          int matchMode, bool comfyNameFallback,
+                                          const std::function<bool()> &canceled)
 {
-    QList<CachedImageUsageInfo> images;
-    images.reserve(cache.size());
-    for (auto it = cache.cbegin(); it != cache.cend(); ++it) images.append(imageUsage(it.value()));
+    struct Index {
+        QHash<QString, QList<int>> names, hashPrefixes;
+    };
+    Index lora, checkpoint;
+    QList<ModelUsageCandidate> candidates;
+    candidates.reserve(models.size());
     QList<ModelUsageStatResult> result;
     result.reserve(models.size());
     const MatchOptions options{matchMode, comfyNameFallback};
     for (const ModelUsageInput &input : models) {
-        const ModelUsageCandidate model = buildCandidate(input);
-        ModelUsageStatResult stat;
-        stat.filePath = input.filePath;
-        for (const CachedImageUsageInfo &image : images) {
-            if (matches(model, image, options)) {
-                ++stat.usageCount;
-                stat.lastUsed = qMax(stat.lastUsed, image.lastModified);
-            }
+        if (canceled && canceled()) return {};
+        const int id = candidates.size();
+        const auto &model = candidates.emplaceBack(buildCandidate(input, matchMode != 0));
+        auto &index = model.isCheckpoint ? checkpoint : lora;
+        const auto &names = model.isCheckpoint ? model.normalizedCheckpointNames : model.normalizedLoraNames;
+        const auto &hashes = model.isCheckpoint ? model.checkpointHashes : model.summaryHashes;
+        for (const auto &name : names) index.names[name].append(id);
+        // Six hex characters are the shortest supported prefix. A bucket hit
+        // is only a candidate, never a substitute for the full matches() check.
+        for (const auto &hash : hashes) {
+            if (hash.size() >= 6) index.hashPrefixes[hash.left(6)].append(id);
         }
-        result.append(stat);
+        result.append({input.filePath, 0, 0});
+    }
+    QList<int> hits;
+    QList<qsizetype> seen(models.size(), -1);
+    qsizetype sequence = 0;
+    for (const auto &info : cache) {
+        if (canceled && canceled()) return {};
+        const auto image = imageUsage(info);
+        hits.clear();
+        auto collect = [&](const auto &buckets, const QString &key) {
+            const auto found = buckets.constFind(key);
+            if (found == buckets.cend()) return;
+            for (int id : *found) {
+                if (seen[id] == sequence) continue;
+                seen[id] = sequence;
+                hits.append(id);
+            }
+        };
+        auto lookup = [&](const Index &index, const auto &names, const auto &hashes) {
+            if (matchMode != 2 || (comfyNameFallback && image.isComfy && hashes.isEmpty()))
+                for (const auto &name : names) collect(index.names, name);
+            if (matchMode != 0)
+                for (const auto &hash : hashes)
+                    if (hash.size() >= 6) collect(index.hashPrefixes, hash.left(6));
+        };
+        lookup(lora, image.usedLoraNames, image.loraHashes);
+        lookup(checkpoint, image.usedCheckpointNames, image.checkpointHashes);
+        for (int id : std::as_const(hits)) {
+            if (!matches(candidates.at(id), image, options)) continue;
+            ++result[id].usageCount;
+            result[id].lastUsed = qMax(result[id].lastUsed, image.lastModified);
+        }
+        ++sequence;
     }
     return result;
 }

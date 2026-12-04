@@ -22,6 +22,7 @@ struct SettingsState {
     int nsfwLevel = 1;
     bool filterGalleryNSFW = false;
     int galleryNsfwMode = 1;
+    int galleryRuleMatch = 2; // exact, contains, whole word
     QString galleryNsfwRulesText;
     int renderThreadCount = 4;
     bool restoreTreeState = true;

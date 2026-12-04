@@ -75,6 +75,8 @@ public:
     ~UsageAnalysisWidget() override;
 
     void setAnalysisData(const UsageAnalysisData &data);
+    void setAnalysisProgress(int done, int total);
+    void deferRefreshUntilShown() { m_refreshOnShow = true; }
     void setTranslationMap(const QHash<QString, QString> *map);
     void openTagModelGraph(int scope, const QString &focusQuery = QString());
 
@@ -84,6 +86,9 @@ signals:
     void requestJumpToModel(const QString &modelOrLoraName);
     void requestFilterInGallery(const QString &tagOrLora, bool isLora);
     void requestFilterMultiInGallery(const QStringList &tags, const QStringList &loras);
+
+protected:
+    void showEvent(QShowEvent *event) override;
 
 private slots:
     void onSearchTextChanged(const QString &text);
@@ -108,8 +113,13 @@ private:
     QString m_focusedGraphNodeId;
 
     void refreshSummary();
+    QSet<QWidget *> m_dirtyPages;
+    bool m_refreshOnShow = false;
+    void refreshVisiblePage();
     void refreshModelTable();
-    void refreshCharts();
+    void refreshTopModels();
+    void refreshTopTags();
+    void refreshBaseModels();
     void refreshDiskSpace();
     void scheduleGraphRebuild(bool relayout = true);
     void rebuildGraphIndexAndView(bool relayout = true);

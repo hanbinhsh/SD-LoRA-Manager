@@ -6814,5 +6814,53 @@ Permanently delete the %1 selected file(s)?
       <source>文件后缀不在允许列表</source>
       <translation>File extension not in allowed list</translation>
     </message>
+    <message>
+      <source>正在加载候选上下文…</source>
+      <translation>Loading context candidates…</translation>
+    </message>
+    <message>
+      <source>正在匹配图库候选：</source>
+      <translation>Matching gallery candidates:</translation>
+    </message>
+    <message>
+      <source>正在扫描模型元信息：%1 / %2</source>
+      <translation>Scanning model metadata: %1 / %2</translation>
+    </message>
+    <message>
+      <source>正在扫描模型，已发现：</source>
+      <translation>Scanning models, found:</translation>
+    </message>
+    <message>
+      <source>正在排序自动补全词条…</source>
+      <translation>Sorting autocomplete entries…</translation>
+    </message>
+    <message>
+      <source>正在构建自动补全索引：</source>
+      <translation>Building the autocomplete index:</translation>
+    </message>
+    <message>
+      <source>正在检查模型：%1 / %2</source>
+      <translation>Checking models: %1 / %2</translation>
+    </message>
+    <message>
+      <source>正在统计图库记录：%1 / %2</source>
+      <translation>Counting gallery records: %1 / %2</translation>
+    </message>
+    <message>
+      <source>正在读取图库缓存…</source>
+      <translation>Reading the gallery cache…</translation>
+    </message>
+    <message>
+      <source>正在读取词表 %1 / %2，已读行数：</source>
+      <translation>Reading dictionary %1 of %2, lines read:</translation>
+    </message>
+    <message>
+      <source>返回模型详情</source>
+      <translation>Back to model details</translation>
+    </message>
+    <message>
+      <source>正在加载模型与图库记录：%1 / %2</source>
+      <translation>Loading model and gallery records: %1 / %2</translation>
+    </message>
   </context>
 </TS>

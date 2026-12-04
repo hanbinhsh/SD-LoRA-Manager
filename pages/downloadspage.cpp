@@ -52,7 +52,8 @@ constexpr int RoleSha256 = Qt::UserRole + 3;
 
 QString normalizedMetadataSha(QString hash)
 {
-    hash.remove(QRegularExpression("[^A-Fa-f0-9]"));
+    static const QRegularExpression nonHex(QStringLiteral("[^A-Fa-f0-9]"));
+    hash.remove(nonHex);
     return hash.toLower();
 }
 
@@ -66,6 +67,12 @@ QString metadataCategoryDisplayName(const QString &category)
     if (category == "no_ids") return AppText::tr("缺少识别字段");
     if (category == "duplicate") return AppText::tr("重复模型");
     return AppText::tr("全部");
+}
+
+QString metadataSyncTimeText(const MetadataScanItem &item)
+{
+    return item.lastSyncedAt.isEmpty() ? QStringLiteral("-")
+        : QString("%1 (%2)").arg(item.lastSyncedAt, AppText::display(item.lastSyncedSource));
 }
 
 QJsonObject metadataScanItemToJson(const MetadataScanItem &item)
@@ -155,11 +162,16 @@ bool itemMatchesCategory(const MetadataScanItem &item, const QString &category,
 }
 }
 
-DownloadsPage::DownloadsPage(QWidget *parent)
+DownloadsPage::DownloadsPage(QWidget *parent, const QString &metadataCachePath)
     : QWidget(parent)
+    , m_metadataResultCachePath(metadataCachePath.isEmpty()
+        ? qApp->applicationDirPath() + "/config/metadata_scan_cache.json" : metadataCachePath)
     , ui(new Ui::DownloadsPage)
 {
     ui->setupUi(this);
+    m_metadataSaveTimer.setSingleShot(true);
+    m_metadataSaveTimer.setInterval(300);
+    connect(&m_metadataSaveTimer, &QTimer::timeout, this, &DownloadsPage::saveMetadataResultCache);
 
     // 最外层 tab 移到侧边，与工具箱/启动器一致。
     ui->tabDownloadsMain->setTabPosition(QTabWidget::West);
@@ -191,13 +203,10 @@ DownloadsPage::DownloadsPage(QWidget *parent)
     });
     connect(ui->btnMetadataToggleCurrent, &QPushButton::clicked, this, [this]() {
         const QString category = currentMetadataCategory();
-        const QHash<QString, int> dupCounts =
-            category == QLatin1String("duplicate") ? duplicateHashCounts(m_metadataScanItems)
-                                                   : QHash<QString, int>{};
         bool allChecked = true;
         bool hasRow = false;
         for (const MetadataScanItem &item : std::as_const(m_metadataScanItems)) {
-            if (!itemMatchesCategory(item, category, dupCounts)) continue;
+            if (!itemMatchesCategory(item, category, m_duplicateCounts)) continue;
             hasRow = true;
             if (!item.checked) {
                 allChecked = false;
@@ -239,7 +248,7 @@ DownloadsPage::DownloadsPage(QWidget *parent)
             }
         }
         updateMetadataSelectionSummary();
-        saveMetadataResultCache();
+        m_metadataSaveTimer.start();
         emit metadataSelectionChanged();
     });
     connect(ui->tableMetadataScan, &QTableWidget::itemSelectionChanged, this, [this]() {
@@ -276,7 +285,12 @@ DownloadsPage::DownloadsPage(QWidget *parent)
     connect(ui->btnDownloadsClearSelection, &QPushButton::clicked,
             this, &DownloadsPage::clearAllCardSelection);
 
-    loadMetadataResultCache();
+    auto restoreMetadataTab = [this]() {
+        if (ui->tabDownloadsMain->currentWidget() != ui->pageDownloadVersionUpdatesRoot)
+            ensureMetadataCacheLoaded();
+    };
+    connect(ui->tabDownloadsMain, &QTabWidget::currentChanged, this, restoreMetadataTab);
+    restoreMetadataTab();
     updateVersionActionButtons();
     updateMetadataActionButtons();
     updateHealthActionButtons();
@@ -284,6 +298,7 @@ DownloadsPage::DownloadsPage(QWidget *parent)
 
 DownloadsPage::~DownloadsPage()
 {
+    if (m_metadataSaveTimer.isActive()) saveMetadataResultCache();
     delete ui;
 }
 
@@ -980,16 +995,6 @@ QString DownloadsPage::currentMetadataCategory() const
     }
 }
 
-bool DownloadsPage::metadataItemMatchesCurrentCategory(const MetadataScanItem &item) const
-{
-    // 单项检查：仅 duplicate 分类需要计数表。循环场景请用 itemMatchesCategory + 预算计数。
-    const QString category = currentMetadataCategory();
-    const QHash<QString, int> dupCounts =
-        category == QLatin1String("duplicate") ? duplicateHashCounts(m_metadataScanItems)
-                                               : QHash<QString, int>{};
-    return itemMatchesCategory(item, category, dupCounts);
-}
-
 void DownloadsPage::applyMetadataTableColumnLayout()
 {
     QHeaderView *header = ui->tableMetadataScan->horizontalHeader();
@@ -1040,6 +1045,11 @@ void DownloadsPage::updateSelectedMetadataIdentityLabel()
     ElidedLabelHelper::setElidedText(ui->lblMetadataSelectedIdentity, text, Qt::ElideMiddle, tooltip);
 }
 
+void DownloadsPage::setMetadataScanProgress(int done, int total)
+{
+    ui->lblMetadataScanStatus->setText(AppText::tr("正在扫描模型元信息：%1 / %2").arg(done).arg(total));
+}
+
 void DownloadsPage::setMetadataScanRunning(bool running)
 {
     m_metadataScanRunning = running;
@@ -1050,7 +1060,9 @@ void DownloadsPage::setMetadataScanRunning(bool running)
 
 void DownloadsPage::setMetadataScanItems(const QVector<MetadataScanItem> &items)
 {
+    ensureMetadataCacheLoaded();
     m_metadataScanItems = items;
+    m_duplicateCounts = duplicateHashCounts(items);
     refreshMetadataScanTable();
     saveMetadataResultCache();
 }
@@ -1068,14 +1080,16 @@ void DownloadsPage::refreshMetadataScanTable()
 
     QSignalBlocker blocker(ui->tableMetadataScan);
     ui->tableMetadataScan->setSortingEnabled(false);
+    m_metadataNameItems.clear();
     ui->tableMetadataScan->setRowCount(0);
 
     const QString category = currentMetadataCategory();
-    const QHash<QString, int> duplicateCounts = duplicateHashCounts(m_metadataScanItems);
+    const int rowCount = std::count_if(m_metadataScanItems.cbegin(), m_metadataScanItems.cend(),
+        [&](const auto &item) { return itemMatchesCategory(item, category, m_duplicateCounts); });
+    ui->tableMetadataScan->setRowCount(rowCount);
     int row = 0;
     for (const MetadataScanItem &item : std::as_const(m_metadataScanItems)) {
-        if (!itemMatchesCategory(item, category, duplicateCounts)) continue;
-        ui->tableMetadataScan->insertRow(row);
+        if (!itemMatchesCategory(item, category, m_duplicateCounts)) continue;
 
         auto *checkItem = new QTableWidgetItem();
         checkItem->setFlags((checkItem->flags() | Qt::ItemIsUserCheckable) & ~Qt::ItemIsEditable);
@@ -1094,26 +1108,23 @@ void DownloadsPage::refreshMetadataScanTable()
                                       item.versionIdText.isEmpty() ? QStringLiteral("--") : item.versionIdText,
                                       item.sha256.isEmpty() ? QStringLiteral("--") : item.sha256));
         ui->tableMetadataScan->setItem(row, 1, nameItem);
+        m_metadataNameItems.insert(item.filePath, nameItem);
         ui->tableMetadataScan->setItem(row, 2, new QTableWidgetItem(metadataCategoryDisplayName(item.category)));
         QString statusText = item.status;
         if (category == "duplicate") {
             const QString hash = normalizedMetadataSha(item.sha256);
             statusText = AppText::tr("重复摘要：%1...，共 %2 个")
                              .arg(hash.left(12))
-                             .arg(duplicateCounts.value(hash));
+                             .arg(m_duplicateCounts.value(hash));
         }
         ui->tableMetadataScan->setItem(row, 3, new QTableWidgetItem(AppText::display(statusText)));
-        const QString syncedText = item.lastSyncedAt.isEmpty()
-            ? QStringLiteral("-")
-            : QString("%1 (%2)").arg(item.lastSyncedAt, AppText::display(item.lastSyncedSource));
-        ui->tableMetadataScan->setItem(row, 4, new QTableWidgetItem(syncedText));
+        ui->tableMetadataScan->setItem(row, 4, new QTableWidgetItem(metadataSyncTimeText(item)));
         ++row;
     }
 
     ui->tableMetadataScan->setSortingEnabled(true);
     updateMetadataSelectionSummary();
     updateSelectedMetadataIdentityLabel();
-    updateMetadataActionButtons();
 }
 
 QStringList DownloadsPage::checkedMetadataScanFilePaths() const
@@ -1128,14 +1139,11 @@ QStringList DownloadsPage::checkedMetadataScanFilePaths() const
 void DownloadsPage::setCurrentMetadataCategoryChecked(bool checked)
 {
     const QString category = currentMetadataCategory();
-    const QHash<QString, int> dupCounts =
-        category == QLatin1String("duplicate") ? duplicateHashCounts(m_metadataScanItems)
-                                               : QHash<QString, int>{};
     for (MetadataScanItem &item : m_metadataScanItems) {
-        if (itemMatchesCategory(item, category, dupCounts)) item.checked = checked;
+        if (itemMatchesCategory(item, category, m_duplicateCounts)) item.checked = checked;
     }
-    refreshMetadataScanTable();
-    saveMetadataResultCache();
+    setVisibleMetadataChecks(checked);
+    m_metadataSaveTimer.start();
     emit metadataSelectionChanged();
 }
 
@@ -1149,23 +1157,20 @@ void DownloadsPage::clearMetadataSelection()
     }
     if (!changed) return;
 
-    refreshMetadataScanTable();
-    saveMetadataResultCache();
+    setVisibleMetadataChecks(false);
+    m_metadataSaveTimer.start();
     emit metadataSelectionChanged();
 }
 
 void DownloadsPage::updateMetadataSelectionSummary()
 {
     const QString category = currentMetadataCategory();
-    const QHash<QString, int> dupCounts =
-        category == QLatin1String("duplicate") ? duplicateHashCounts(m_metadataScanItems)
-                                               : QHash<QString, int>{};
     int currentTotal = 0;
     int currentChecked = 0;
     int allChecked = 0;
     for (const MetadataScanItem &item : std::as_const(m_metadataScanItems)) {
         if (item.checked) ++allChecked;
-        if (itemMatchesCategory(item, category, dupCounts)) {
+        if (itemMatchesCategory(item, category, m_duplicateCounts)) {
             ++currentTotal;
             if (item.checked) ++currentChecked;
         }
@@ -1181,9 +1186,24 @@ void DownloadsPage::updateMetadataSelectionSummary()
     updateMetadataActionButtons();
 }
 
+void DownloadsPage::setVisibleMetadataChecks(bool checked)
+{
+    auto *table = ui->tableMetadataScan;
+    QSignalBlocker blocker(table);
+    const bool sortChecks = table->isSortingEnabled() && table->horizontalHeader()->sortIndicatorSection() == 0;
+    if (sortChecks) table->setSortingEnabled(false);
+    for (int row = 0; row < table->rowCount(); ++row) {
+        auto *item = table->item(row, 0);
+        item->setCheckState(checked ? Qt::Checked : Qt::Unchecked);
+    }
+    if (sortChecks) table->setSortingEnabled(true);
+    updateMetadataSelectionSummary();
+}
+
 void DownloadsPage::updateMetadataActionButtons()
 {
-    const bool hasChecked = !checkedMetadataScanFilePaths().isEmpty();
+    const bool hasChecked = std::any_of(m_metadataScanItems.cbegin(), m_metadataScanItems.cend(),
+                                        [](const auto &item) { return item.checked; });
     const int row = ui->tableMetadataScan->currentRow();
     const bool hasCurrentRow = row >= 0 && ui->tableMetadataScan->item(row, 1);
     ui->btnMetadataUpdateSelected->setEnabled(!m_metadataScanRunning && hasChecked);
@@ -1194,16 +1214,34 @@ void DownloadsPage::updateMetadataActionButtons()
 
 void DownloadsPage::updateMetadataScanItemStatus(const QString &filePath, const QString &status, const QString &category, const QString &lastSyncedAt, const QString &lastSyncedSource)
 {
+    ensureMetadataCacheLoaded();
     for (MetadataScanItem &item : m_metadataScanItems) {
         if (item.filePath != filePath) continue;
+        const QString viewCategory = currentMetadataCategory();
+        auto *name = m_metadataNameItems.value(filePath);
         item.status = status;
         if (!category.isEmpty()) item.category = category;
         if (!lastSyncedAt.isEmpty()) item.lastSyncedAt = lastSyncedAt;
         if (!lastSyncedSource.isEmpty()) item.lastSyncedSource = lastSyncedSource;
-        break;
+        if (bool(name) != itemMatchesCategory(item, viewCategory, m_duplicateCounts)) {
+            refreshMetadataScanTable();
+        } else if (name) {
+            // Sorting may move the row after each edit; use the stable name item.
+            auto *table = ui->tableMetadataScan;
+            QSignalBlocker blocker(table);
+            table->item(name->row(), 2)->setText(metadataCategoryDisplayName(item.category));
+            if (viewCategory != QLatin1String("duplicate"))
+                table->item(name->row(), 3)->setText(AppText::display(item.status));
+            table->item(name->row(), 4)->setText(metadataSyncTimeText(item));
+        }
+        m_metadataSaveTimer.start();
+        return;
     }
-    refreshMetadataScanTable();
-    saveMetadataResultCache();
+}
+
+void DownloadsPage::setHealthCheckProgress(int done, int total)
+{
+    ui->lblHealthStatus->setText(AppText::tr("正在检查模型：%1 / %2").arg(done).arg(total));
 }
 
 void DownloadsPage::setHealthCheckRunning(bool running)
@@ -1216,7 +1254,16 @@ void DownloadsPage::setHealthCheckRunning(bool running)
 
 void DownloadsPage::setHealthIssues(const QVector<MetadataHealthIssue> &issues)
 {
+    ensureMetadataCacheLoaded();
     m_healthIssues = issues;
+    refreshHealthTable();
+    saveMetadataResultCache();
+}
+
+void DownloadsPage::refreshHealthTable()
+{
+    const auto &issues = m_healthIssues;
+    QSignalBlocker blocker(ui->tableHealth);
     ui->tableHealth->setSortingEnabled(false);
     ui->tableHealth->setRowCount(issues.size());
     for (int row = 0; row < issues.size(); ++row) {
@@ -1230,7 +1277,6 @@ void DownloadsPage::setHealthIssues(const QVector<MetadataHealthIssue> &issues)
     }
     ui->tableHealth->setSortingEnabled(true);
     ui->lblHealthStatus->setText(AppText::tr("检查完成，共发现 %1 条问题/提示。").arg(issues.size()));
-    saveMetadataResultCache();
     updateHealthActionButtons();
 }
 
@@ -1260,14 +1306,11 @@ void DownloadsPage::copySelectedHealthIssues() const
     if (!lines.isEmpty()) QApplication::clipboard()->setText(lines.join('\n'));
 }
 
-QString DownloadsPage::metadataResultCachePath() const
+void DownloadsPage::ensureMetadataCacheLoaded()
 {
-    return qApp->applicationDirPath() + "/config/metadata_scan_cache.json";
-}
-
-void DownloadsPage::loadMetadataResultCache()
-{
-    QFile file(metadataResultCachePath());
+    if (m_metadataCacheLoaded) return;
+    m_metadataCacheLoaded = true;
+    QFile file(m_metadataResultCachePath);
     if (!file.open(QIODevice::ReadOnly)) return;
 
     const QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
@@ -1292,19 +1335,20 @@ void DownloadsPage::loadMetadataResultCache()
 
     if (!scanItems.isEmpty()) {
         m_metadataScanItems = scanItems;
+        m_duplicateCounts = duplicateHashCounts(scanItems);
         refreshMetadataScanTable();
         ui->lblMetadataScanStatus->setText(AppText::tr("已恢复上次元信息扫描结果，共 %1 个模型。").arg(scanItems.size()));
     }
     if (!healthIssues.isEmpty()) {
-        setHealthIssues(healthIssues);
-        ui->lblHealthStatus->setText(AppText::tr("已恢复上次健康检查结果，共 %1 条问题/提示。").arg(healthIssues.size()));
+        m_healthIssues = std::move(healthIssues);
+        refreshHealthTable();
+        ui->lblHealthStatus->setText(AppText::tr("已恢复上次健康检查结果，共 %1 条问题/提示。").arg(m_healthIssues.size()));
     }
 }
 
 void DownloadsPage::saveMetadataResultCache() const
 {
-    const QString configDir = qApp->applicationDirPath() + "/config";
-    QDir().mkpath(configDir);
+    QDir().mkpath(QFileInfo(m_metadataResultCachePath).absolutePath());
 
     QJsonArray scanArray;
     for (const MetadataScanItem &item : m_metadataScanItems) {
@@ -1316,7 +1360,7 @@ void DownloadsPage::saveMetadataResultCache() const
         healthArray.append(metadataHealthIssueToJson(issue));
     }
 
-    QSaveFile file(metadataResultCachePath());
+    QSaveFile file(m_metadataResultCachePath);
     if (!file.open(QIODevice::WriteOnly)) return;
     QJsonObject root;
     root["version"] = 1;

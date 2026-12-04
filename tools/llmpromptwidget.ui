@@ -475,6 +475,11 @@
             </widget>
            </item>
            <item>
+            <widget class="QLabel" name="lblCandidateLoading">
+             <property name="visible"><bool>false</bool></property>
+            </widget>
+           </item>
+           <item>
             <widget class="QGroupBox" name="groupImageCandidates">
              <property name="title">
               <string>参考图片</string>

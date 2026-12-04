@@ -30,7 +30,9 @@ struct Wd14BatchItem
     double elapsedSec = 0.0;
 };
 
-QVector<Wd14BatchItem> scanWd14BatchFolder(const QString &folder, bool recursive);
+#include <functional>
+QVector<Wd14BatchItem> scanWd14BatchFolder(const QString &folder, bool recursive,
+                                          const std::function<void(int)> &progress = {});
 QString wd14BatchStatusText(Wd14BatchStatus status);
 
 class Wd14BatchModel final : public QAbstractListModel

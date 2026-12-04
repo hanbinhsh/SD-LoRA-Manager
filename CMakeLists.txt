@@ -137,6 +137,8 @@ qt_add_executable(SD_LoRA_Manager
     widgets/tagsearchproxymodel.h
     widgets/tagsearchproxymodel.cpp
     widgets/gallerylistwidget.h
+    widgets/galleryviewport.h
+    utils/gallerytagindex.h
     widgets/gallerylistwidget.cpp
     utils/launchscriptparser.h
     utils/launchscriptparser.cpp
@@ -203,8 +205,11 @@ qt_add_executable(SD_LoRA_Manager
     dialogs/pathlistdialog.ui
     tools/tagbrowserwidget.h
     tools/tagbrowserwidget.cpp
+    tools/tagbrowsermodels.h
     tools/tagbrowserwidget.ui
     tools/llmpromptwidget.h
+    utils/latestbackgroundjob.h
+    utils/taskprogress.h
     tools/llmpromptwidget.cpp
     tools/llmpromptwidget.ui
     tools/prompttemplatelibrarywidget.h
@@ -309,6 +314,19 @@ if(BUILD_CORE_UTIL_TESTS)
 endif()
 
 option(BUILD_TAG_BROWSER_TESTS "Build offscreen tag search and editing tests" OFF)
+option(BUILD_USAGE_ANALYSIS_TESTS "Build offscreen analysis tab and search tests" OFF)
+if(BUILD_USAGE_ANALYSIS_TESTS)
+    enable_testing()
+    add_executable(usage_analysis_test tests/usage_analysis_test.cpp
+        tools/usageanalysiswidget.cpp tools/usageanalysiswidget.ui widgets/chartwidgets.h
+        utils/fileutils.cpp utils/gallerymetadata.cpp utils/imagemetadataparser.cpp
+        utils/tagutils.cpp utils/styleconstants.cpp utils/tableviewstylehelper.cpp)
+    target_include_directories(usage_analysis_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/utils ${CMAKE_CURRENT_SOURCE_DIR}/widgets)
+    target_link_libraries(usage_analysis_test PRIVATE Qt6::Widgets Qt6::Concurrent)
+    add_test(NAME usage_analysis_test COMMAND usage_analysis_test)
+    set_tests_properties(usage_analysis_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 30)
+endif()
 option(BUILD_GALLERY_INTERACTION_TESTS "Build offscreen gallery hit testing tests" OFF)
 if(BUILD_GALLERY_INTERACTION_TESTS)
     enable_testing()
@@ -360,7 +378,7 @@ if(BUILD_TAG_BROWSER_TESTS)
         resources.qrc)
     target_include_directories(tag_browser_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/utils)
     target_link_libraries(tag_browser_test PRIVATE Qt6::Widgets Qt6::Concurrent)
-    set_target_properties(tag_browser_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests")
+    set_target_properties(tag_browser_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/tag-browser")
     add_test(NAME tag_browser_test COMMAND tag_browser_test)
     set_tests_properties(tag_browser_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
 
@@ -384,6 +402,19 @@ if(BUILD_TAG_BROWSER_TESTS)
     set_target_properties(template_picker_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/template-picker")
     add_test(NAME template_picker_test COMMAND template_picker_test)
     set_tests_properties(template_picker_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 30)
+endif()
+
+option(BUILD_LLM_CANDIDATE_TESTS "Build the offscreen LLM candidate scan test" OFF)
+if(BUILD_LLM_CANDIDATE_TESTS)
+    enable_testing()
+    add_executable(llm_candidate_test tests/llm_candidate_test.cpp
+        tools/llmpromptwidget.cpp tools/llmpromptwidget.ui
+        utils/appconfigstore.cpp utils/pathutils.cpp utils/tagutils.cpp utils/styleconstants.cpp)
+    target_include_directories(llm_candidate_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/utils)
+    target_link_libraries(llm_candidate_test PRIVATE Qt6::Widgets Qt6::Concurrent Qt6::Network app_i18n)
+    set_target_properties(llm_candidate_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/llm-candidates")
+    add_test(NAME llm_candidate_test COMMAND llm_candidate_test)
+    set_tests_properties(llm_candidate_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 30)
 endif()
 
 option(BUILD_DOWNLOAD_RESTORE_TESTS "Build offscreen download cache restore tests" OFF)

@@ -282,7 +282,7 @@
              </layout>
             </item>
             <item>
-             <widget class="QTableWidget" name="tableTagPicker">
+             <widget class="QTableView" name="tableTagPicker">
               <property name="selectionMode">
                <enum>QAbstractItemView::SelectionMode::ExtendedSelection</enum>
               </property>
@@ -459,6 +459,11 @@
            <widget class="QPlainTextEdit" name="textGeneratedNegative"/>
           </item>
           <item>
+           <widget class="QLabel" name="lblAutocompleteLoading">
+            <property name="visible"><bool>false</bool></property>
+           </widget>
+          </item>
+          <item>
            <layout class="QHBoxLayout" name="layoutGenerateButtons">
             <item>
              <widget class="QPushButton" name="btnCopyPositive">
@@ -614,6 +619,11 @@
              <property name="placeholderText">
               <string>负面模板，例如 low quality, {negative_extra}</string>
              </property>
+            </widget>
+           </item>
+           <item>
+            <widget class="QLabel" name="lblTemplateAutocompleteLoading">
+             <property name="visible"><bool>false</bool></property>
             </widget>
            </item>
            <item>
@@ -1100,7 +1110,7 @@
              </layout>
             </item>
             <item>
-             <widget class="QTableWidget" name="tableTemplateTagPicker"/>
+             <widget class="QTableView" name="tableTemplateTagPicker"/>
             </item>
             <item>
              <widget class="QLabel" name="lblTemplateTagPickerStatus">

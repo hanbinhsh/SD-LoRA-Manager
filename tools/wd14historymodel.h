@@ -58,7 +58,9 @@ struct Wd14HistoryEntry
 
 QJsonObject wd14HistoryEntryToJson(const Wd14HistoryEntry &entry);
 bool wd14HistoryEntryFromJson(const QJsonObject &object, Wd14HistoryEntry *entry);
-QVector<Wd14HistoryEntry> loadWd14HistoryFile(const QString &path);
+#include <functional>
+QVector<Wd14HistoryEntry> loadWd14HistoryFile(const QString &path,
+                                            const std::function<void(qint64, qint64)> &progress = {});
 
 class Wd14HistoryModel final : public QAbstractListModel
 {

@@ -95,6 +95,7 @@
 #include "utils/pathutils.h"
 #include "utils/gallerymetadata.h"
 #include "utils/metadatainspection.h"
+#include "utils/taskprogress.h"
 #include "utils/imagepresentation.h"
 #include "utils/tagutils.h"
 #include "utils/modeluserdatastore.h"
@@ -235,6 +236,11 @@ MainWindow::MainWindow(QWidget *parent)
         transitionToImage(path);
     });
     connect(userGalleryPage, &UserGalleryPage::openImageViewerRequested, this, &MainWindow::openImageViewer);
+    connect(userGalleryPage, &UserGalleryPage::filteredHeroChanged, this, [this](const QString &path) {
+        if (heroBlurController) heroBlurController->clearCurrentPath();
+        ui->heroFrame->setProperty("fullImagePath", path);
+        transitionToImage(path);
+    });
     connect(userGalleryPage, &UserGalleryPage::showInFolderRequested, this, &MainWindow::showFileInFolder);
     connect(userGalleryPage, &UserGalleryPage::showComfyWorkflowRequested, this, &MainWindow::showComfyWorkflowViewer);
     connect(userGalleryPage, &UserGalleryPage::showRawMetadataRequested, this, &MainWindow::showRawImageMetadataDialog);
@@ -271,8 +277,15 @@ MainWindow::MainWindow(QWidget *parent)
     // 线程池初始化 (此时还没有读取配置，先不设最大数)
     threadPool = new QThreadPool(this);
     backgroundThreadPool = new QThreadPool(this);
+    galleryCacheWriter.setMaxThreadCount(1);
     // Hash 计算器
     hashWatcher = new QFutureWatcher<QString>(this);
+    observeCount(hashWatcher, this, [this](int percent, int) {
+        auto *item = ui->modelList->currentItem();
+        if (!isShuttingDown && item && pendingHashSyncPath.isEmpty()
+            && item->data(ROLE_FILE_PATH).toString() == currentProcessingPath)
+            ui->lblModelName->setText(AppText::tr("正在分析模型文件 (计算 Hash)...") + QStringLiteral(" %1%").arg(percent));
+    });
     connect(hashWatcher, &QFutureWatcherBase::finished, this, &MainWindow::onHashCalculated);
     // Hero 大图与背景模糊控制器
     heroBlurController = new HeroBlurController(ui->heroFrame, ui->backgroundLabel, ui->scrollAreaWidgetContents, this);
@@ -409,6 +422,7 @@ MainWindow::MainWindow(QWidget *parent)
 
     // 切换 Tab 与图谱按钮
     connect(ui->btnShowUserGallery, &QPushButton::clicked, this, &MainWindow::onToggleDetailTab);
+    connect(ui->btnModelDetailHome, &QPushButton::clicked, this, &MainWindow::returnToModelDetail);
     if (ui->btnOpenModelGraph) {
         connect(ui->btnOpenModelGraph, &QPushButton::clicked, this, &MainWindow::onOpenModelGraphClicked);
     }
@@ -589,6 +603,7 @@ void MainWindow::closeEvent(QCloseEvent *event)
 MainWindow::~MainWindow()
 {
     isShuttingDown = true;
+    modelUsageFuture.cancel();
     if (searchDebounceTimer) searchDebounceTimer->stop();
     if (homeGalleryPage) homeGalleryPage->shutdown();
     if (userGalleryPage) userGalleryPage->shutdown();
@@ -1212,6 +1227,8 @@ void MainWindow::scanModels(const QStringList &paths, std::function<void()> onCo
 // 更新界面显示
 void MainWindow::updateDetailView(const ModelMeta &meta)
 {
+    modelDetailPreviewPath = meta.previewPath;
+    ui->btnModelDetailHome->show();
     // 1. 基础信息
     ui->lblModelName->setWordWrap(true);
     ui->lblModelName->setText(forceWrap(meta.name));
@@ -1566,6 +1583,7 @@ void MainWindow::onGalleryImageClicked(int index)
 
     // 3. 执行过渡
     if (QFile::exists(localPath)) {
+        modelDetailPreviewPath = localPath;
         transitionToImage(localPath);
     } else {
         qDebug() << "[Debug] Preview image not found at:" << localPath;
@@ -1659,6 +1677,8 @@ void MainWindow::clearLayout(QLayout *layout)
 
 void MainWindow::clearDetailView()
 {
+    modelDetailPreviewPath.clear();
+    ui->btnModelDetailHome->hide();
     cancelGalleryBuild();
     ui->lblModelName->setText(AppText::tr("请选择一个模型 / Select a Model"));
     setModelTitleNormal();
@@ -1704,6 +1724,8 @@ void MainWindow::showPendingLocalModelDetail(const ModelMeta &meta, const QStrin
 {
     clearDetailView();
     currentMeta = meta;
+    modelDetailPreviewPath = meta.previewPath;
+    ui->btnModelDetailHome->show();
     // 同步失败/待同步模型：保留复制 LoRA 标签，隐藏联网相关按钮
     ui->btnCopyLoraTag->setVisible(true);
     ui->btnOpenUrl->setVisible(false);
@@ -1784,6 +1806,10 @@ void MainWindow::refreshUsageAnalysisWidget()
     if (!usageAnalysisWidget || !ui || !ui->modelList) return;
 
     const int token = ++usageAnalysisRefreshToken;
+    if (!usageAnalysisWidget->isVisible()) {
+        usageAnalysisWidget->deferRefreshUntilShown();
+        return;
+    }
 
     QVector<UsageAnalysisModel> modelSnapshots;
     modelSnapshots.reserve(ui->modelList->count());
@@ -1825,12 +1851,16 @@ void MainWindow::refreshUsageAnalysisWidget()
     const QDateTime generatedAt = QDateTime::currentDateTime();
 
     auto *watcher = new QFutureWatcher<UsageAnalysisData>(this);
+    usageAnalysisWidget->setAnalysisProgress(0, modelSnapshots.size() + cacheSnapshot.size());
+    observeCount(watcher, this, [this, token](int done, int total) {
+        if (!isShuttingDown && token == usageAnalysisRefreshToken && usageAnalysisWidget)
+            usageAnalysisWidget->setAnalysisProgress(done, total);
+    });
     connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, token]() {
         const UsageAnalysisData data = watcher->result();
         watcher->deleteLater();
         if (isShuttingDown || token != usageAnalysisRefreshToken || !usageAnalysisWidget) return;
 
-        usageAnalysisWidget->setTranslationMap(&translationMap);
         usageAnalysisWidget->setAnalysisData(data);
     });
 
@@ -1841,7 +1871,11 @@ void MainWindow::refreshUsageAnalysisWidget()
          currentGalleryPaths = std::move(currentGalleryPaths),
          rootPaths,
          recursive,
-         generatedAt]() mutable {
+         generatedAt](QPromise<UsageAnalysisData> &job) mutable {
+            int done = 0;
+            const int total = models.size() + cacheSnapshot.size();
+            auto progress = taskCounter(job);
+            progress(0, total);
             for (UsageAnalysisModel &model : models) {
                 if (!model.filePath.isEmpty()) {
                     const QFileInfo fi(model.filePath);
@@ -1854,11 +1888,13 @@ void MainWindow::refreshUsageAnalysisWidget()
                         if (previewFi.exists()) model.sidecarBytes += previewFi.size();
                     }
                 }
+                progress(++done, total);
             }
 
             TagUsage::Counts tagCounts;
             for (auto it = cacheSnapshot.cbegin(); it != cacheSnapshot.cend(); ++it) {
                 tagCounts.addImage(it.value().cleanTags);
+                progress(++done, total);
             }
 
             UsageAnalysisData data;
@@ -1873,7 +1909,7 @@ void MainWindow::refreshUsageAnalysisWidget()
             data.currentGalleryPaths = std::move(currentGalleryPaths);
             data.loraRootPaths = rootPaths;
             data.loraRecursive = recursive;
-            return data;
+            job.addResult(std::move(data));
         }));
 }
 
@@ -2581,6 +2617,10 @@ void MainWindow::onEditMetaTabClicked()
     const int editIndex = localMetaEditorPage ? ui->detailContentStack->indexOf(localMetaEditorPage) : 2;
     const int currentIndex = ui->detailContentStack->currentIndex();
     const int targetIndex = (currentIndex == editIndex) ? 0 : editIndex;
+    if (targetIndex == 0) {
+        returnToModelDetail();
+        return;
+    }
 
     if (heroBlurController) heroBlurController->setResizeTrackingEnabled(false);
     ui->detailContentStack->setCurrentIndex(targetIndex);
@@ -2590,11 +2630,8 @@ void MainWindow::onEditMetaTabClicked()
 
     fitDetailContentToCurrentPage();
 
-    QTimer::singleShot(50, this, [this, targetIndex](){
+    QTimer::singleShot(50, this, [this](){
         if (heroBlurController) heroBlurController->setResizeTrackingEnabled(true);
-        if (targetIndex == 0) {
-            fitDetailContentToCurrentPage();
-        }
         updateBackgroundImage();
     });
 }
@@ -2999,11 +3036,10 @@ void MainWindow::startModelHashSync(const QString &filePath, const QString &base
     ui->modelList->setProperty("current_processing_path", filePath);
     ui->modelList->setProperty("current_model_dir", QFileInfo(filePath).absolutePath());
     ui->btnForceUpdate->setEnabled(false);
-    ui->statusbar->showMessage(AppText::tr("正在计算 Hash..."), 0);
     ui->lblModelName->setText(AppText::tr("正在分析模型文件 (计算 Hash)..."));
 
-    hashWatcher->setFuture(QtConcurrent::run(backgroundThreadPool, [filePath]() {
-        return FileUtils::calculateSha256Hex(filePath);
+    hashWatcher->setFuture(QtConcurrent::run(backgroundThreadPool, [filePath](QPromise<QString> &job) {
+        job.addResult(FileUtils::calculateSha256Hex(filePath, true, taskBytePercent(job)));
     }));
 }
 
@@ -3640,7 +3676,37 @@ void MainWindow::refreshModelUsageStatsAsync()
     if (!ui || !ui->modelList) return;
 
     const int currentToken = ++modelUsageStatsToken;
+    modelUsageFuture.cancel();
     if (userGalleryCacheLoading || modelScanRunning) return;
+
+    using Stats = QList<ModelImageMatcher::ModelUsageStatResult>;
+    auto applyStats = [this](const Stats &stats) {
+        QHash<QString, ModelImageMatcher::ModelUsageStatResult> byPath;
+        byPath.reserve(stats.size());
+        for (const auto &stat : stats) byPath.insert(stat.filePath, stat);
+        bool countsChanged = false, datesChanged = false;
+        for (int i = 0; i < ui->modelList->count(); ++i) {
+            auto *item = ui->modelList->item(i);
+            if (!isModelListItem(item)) continue;
+            const auto stat = byPath.value(item->data(ROLE_FILE_PATH).toString());
+            if (item->data(ROLE_SORT_USAGE_COUNT).toInt() != stat.usageCount) {
+                item->setData(ROLE_SORT_USAGE_COUNT, stat.usageCount);
+                countsChanged = true;
+            }
+            if (item->data(ROLE_SORT_LAST_USED).toLongLong() != stat.lastUsed) {
+                item->setData(ROLE_SORT_LAST_USED, stat.lastUsed);
+                datesChanged = true;
+            }
+        }
+        const int sortType = ui->comboSort->currentIndex();
+        if ((sortType == 5 && countsChanged) || (sortType == 6 && datesChanged)) executeSort();
+        refreshCurrentDetailCacheStatus();
+        refreshUsageAnalysisWidget();
+    };
+    if (imageCache.isEmpty()) {
+        applyStats({});
+        return;
+    }
 
     QList<ModelImageMatcher::ModelUsageInput> models;
     models.reserve(ui->modelList->count());
@@ -3648,9 +3714,6 @@ void MainWindow::refreshModelUsageStatsAsync()
     for (int i = 0; i < ui->modelList->count(); ++i) {
         QListWidgetItem *item = ui->modelList->item(i);
         if (!isModelListItem(item)) continue;
-
-        item->setData(ROLE_SORT_USAGE_COUNT, 0);
-        item->setData(ROLE_SORT_LAST_USED, 0);
 
         const QString filePath = item->data(ROLE_FILE_PATH).toString();
         const QString baseName = item->data(ROLE_MODEL_NAME).toString();
@@ -3667,53 +3730,26 @@ void MainWindow::refreshModelUsageStatsAsync()
 
     if (models.isEmpty()) return;
 
-    if (imageCache.isEmpty()) {
-        if (ui->comboSort->currentIndex() == 5 || ui->comboSort->currentIndex() == 6) {
-            executeSort();
-        }
-        refreshCurrentDetailCacheStatus();
-        refreshUsageAnalysisWidget();
-        return;
-    }
-
     const QMap<QString, UserImageInfo> cacheCopy = imageCache;
     const int matchMode = optUserGalleryMatchMode;
 
-    auto *watcher = new QFutureWatcher<QList<ModelImageMatcher::ModelUsageStatResult>>(this);
-    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, currentToken]() {
-        const QList<ModelImageMatcher::ModelUsageStatResult> stats = watcher->result();
+    auto *watcher = new QFutureWatcher<Stats>(this);
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, currentToken, applyStats]() {
         watcher->deleteLater();
-        if (currentToken != modelUsageStatsToken) return;
-
-        QMap<QString, ModelImageMatcher::ModelUsageStatResult> statsByPath;
-        for (const ModelImageMatcher::ModelUsageStatResult &stat : stats) {
-            statsByPath.insert(QFileInfo(stat.filePath).absoluteFilePath(), stat);
-        }
-
-        for (int i = 0; i < ui->modelList->count(); ++i) {
-            QListWidgetItem *item = ui->modelList->item(i);
-            if (!isModelListItem(item)) continue;
-
-            const QString filePath = QFileInfo(item->data(ROLE_FILE_PATH).toString()).absoluteFilePath();
-            const ModelImageMatcher::ModelUsageStatResult stat = statsByPath.value(filePath);
-            item->setData(ROLE_SORT_USAGE_COUNT, stat.usageCount);
-            item->setData(ROLE_SORT_LAST_USED, stat.lastUsed);
-        }
-
-        const int sortType = ui->comboSort->currentIndex();
-        if (sortType == 5 || sortType == 6) {
-            executeSort();
-        }
-        refreshCurrentDetailCacheStatus();
-        refreshUsageAnalysisWidget();
+        if (isShuttingDown || currentToken != modelUsageStatsToken || watcher->isCanceled()) return;
+        applyStats(watcher->result());
     });
 
     const bool comfyModelNameFallback = optComfyModelNameFallback;
-    watcher->setFuture(QtConcurrent::run(
+    auto future = QtConcurrent::run(
         backgroundThreadPool,
-        [models, cacheCopy, matchMode, comfyModelNameFallback]() {
-            return ModelImageMatcher::calculateUsage(models, cacheCopy, matchMode, comfyModelNameFallback);
-        }));
+        [models = std::move(models), cacheCopy, matchMode, comfyModelNameFallback](QPromise<Stats> &promise) {
+            auto stats = ModelImageMatcher::calculateUsage(models, cacheCopy, matchMode, comfyModelNameFallback,
+                [&promise] { return promise.isCanceled(); });
+            if (!promise.isCanceled()) promise.addResult(std::move(stats));
+        });
+    modelUsageFuture = future;
+    watcher->setFuture(future);
 }
 
 void MainWindow::onSortIndexChanged(int index) {
@@ -3998,9 +4034,25 @@ void MainWindow::enqueueDownload(const QString &url,
 // ==========================================
 //  User Gallery (Tab Page 2) Implementation
 // ==========================================
+void MainWindow::returnToModelDetail()
+{
+    if (ui->detailContentStack->currentWidget() != ui->pageModelInfo) {
+        ui->detailContentStack->setCurrentWidget(ui->pageModelInfo);
+        fitDetailContentToCurrentPage();
+        ui->heroFrame->setProperty("fullImagePath", modelDetailPreviewPath);
+        transitionToImage(modelDetailPreviewPath);
+        updateBackgroundImage();
+    }
+    ui->scrollArea->verticalScrollBar()->setValue(0);
+}
+
 void MainWindow::onToggleDetailTab() {
     int currentIndex = ui->detailContentStack->currentIndex();
     int nextIndex = (currentIndex == 1) ? 0 : 1;
+    if (nextIndex == 0) {
+        returnToModelDetail();
+        return;
+    }
 
     if (heroBlurController) heroBlurController->setResizeTrackingEnabled(false);
 
@@ -4010,14 +4062,9 @@ void MainWindow::onToggleDetailTab() {
     // 2. 按当前页实际内容收紧外壳高度，避免主详情页底部留下可滚动空白
     fitDetailContentToCurrentPage();
 
-    QTimer::singleShot(50, this, [this, nextIndex](){
+    QTimer::singleShot(50, this, [this](){
         // 恢复事件监听
         if (heroBlurController) heroBlurController->setResizeTrackingEnabled(true);
-
-        // 如果切换到详情页，调整容器大小
-        if (nextIndex == 0) {
-            fitDetailContentToCurrentPage();
-        }
 
         // 强制更新一次背景（避免尺寸不对）
         updateBackgroundImage();
@@ -4092,6 +4139,8 @@ void MainWindow::onClearUserGalleryCacheClicked()
     ++userGalleryCacheLoadToken;
     userGalleryCacheLoading = false;
     imageCache.clear();
+    galleryCacheWriter.clear();
+    galleryCacheWriter.waitForDone();
     QString cachePath = qApp->applicationDirPath() + "/config/user_gallery_cache.json";
     QFile::remove(cachePath);
     refreshModelUsageStatsAsync();
@@ -4106,6 +4155,7 @@ void MainWindow::syncUserGalleryOptions()
     opts.filterNsfw = optFilterGalleryNSFW;
     opts.nsfwMode = optGalleryNSFWMode;
     opts.nsfwRules = optGalleryNSFWRules;
+    opts.ruleMatch = static_cast<GalleryMetadata::RuleMatch>(optGalleryRuleMatch);
     opts.splitOnNewline = optSplitOnNewline;
     opts.filterTags = optFilterTags;
     opts.recursive = optGalleryRecursive;
@@ -4173,7 +4223,8 @@ void MainWindow::scanForUserImages(const QString &loraBaseName)
 
 bool MainWindow::isGalleryImageNsfw(const QString &prompt, const QStringList &cleanTags) const
 {
-    return GalleryMetadata::matchesPositivePromptNsfwRules(prompt, cleanTags, optGalleryNSFWRules);
+    return GalleryMetadata::matchesPositivePromptNsfwRules(prompt, cleanTags, optGalleryNSFWRules,
+        static_cast<GalleryMetadata::RuleMatch>(optGalleryRuleMatch));
 }
 
 bool MainWindow::isGalleryImageNsfwByPath(const QString &imagePath) const
@@ -4199,19 +4250,7 @@ bool MainWindow::isGalleryImageNsfwByPath(const QString &imagePath) const
 
 void MainWindow::refreshGalleryNsfwDisplay()
 {
-    if (userGalleryPage) {
-        placeholderIcon = generatePlaceholderIcon();
-        userGalleryPage->setPlaceholderIcon(placeholderIcon);
-        syncUserGalleryOptions();
-        userGalleryPage->refreshNsfwDisplay();
-
-        const QString currentGalleryPath = userGalleryPage->currentImagePath();
-        if (!currentGalleryPath.isEmpty() &&
-            ((ui && ui->detailContentStack && ui->detailContentStack->currentIndex() == 1) || userGalleryGlobalMode)) {
-            if (heroBlurController) heroBlurController->clearCurrentPath();
-            transitionToImage(currentGalleryPath);
-        }
-    }
+    if (userGalleryPage) userGalleryPage->refreshNsfwDisplay();
 }
 
 QListWidgetItem *MainWindow::findModelItemByNameOrHash(const QString &name, const QString &hash) const
@@ -4970,14 +5009,18 @@ void MainWindow::startMetadataScan()
     const QVector<MetadataScanItem> seeds = collectMetadataScanSeeds();
     downloadsPage->setMetadataScanRunning(true);
     disconnect(metadataScanWatcher, nullptr, this, nullptr);
+    downloadsPage->setMetadataScanProgress(0, seeds.size());
+    observeCount(metadataScanWatcher, this, [this](int done, int total) {
+        downloadsPage->setMetadataScanProgress(done, total);
+    });
     connect(metadataScanWatcher, &QFutureWatcherBase::finished, this, [this]() {
         const QVector<MetadataScanItem> items = metadataScanWatcher->result();
         downloadsPage->setMetadataScanItems(items);
         downloadsPage->setMetadataScanRunning(false);
         downloadsPage->setStatusText(AppText::tr("元信息扫描完成，共 %1 个模型。").arg(items.size()));
     });
-    metadataScanWatcher->setFuture(QtConcurrent::run(backgroundThreadPool, [seeds]() {
-        return MetadataInspection::scan(seeds);
+    metadataScanWatcher->setFuture(QtConcurrent::run(backgroundThreadPool, [seeds](QPromise<QVector<MetadataScanItem>> &job) {
+        job.addResult(MetadataInspection::scan(seeds, taskCounter(job)));
     }));
 }
 
@@ -4990,14 +5033,18 @@ void MainWindow::runMetadataHealthCheck()
     const QVector<MetadataScanItem> seeds = collectMetadataScanSeeds();
     downloadsPage->setHealthCheckRunning(true);
     disconnect(metadataHealthWatcher, nullptr, this, nullptr);
+    downloadsPage->setHealthCheckProgress(0, seeds.size());
+    observeCount(metadataHealthWatcher, this, [this](int done, int total) {
+        downloadsPage->setHealthCheckProgress(done, total);
+    });
     connect(metadataHealthWatcher, &QFutureWatcherBase::finished, this, [this]() {
         const QVector<MetadataHealthIssue> issues = metadataHealthWatcher->result();
         downloadsPage->setHealthIssues(issues);
         downloadsPage->setHealthCheckRunning(false);
         downloadsPage->setStatusText(AppText::tr("元数据健康检查完成，共 %1 条问题/提示。").arg(issues.size()));
     });
-    metadataHealthWatcher->setFuture(QtConcurrent::run(backgroundThreadPool, [seeds]() {
-        return MetadataInspection::healthCheck(seeds);
+    metadataHealthWatcher->setFuture(QtConcurrent::run(backgroundThreadPool, [seeds](QPromise<QVector<MetadataHealthIssue>> &job) {
+        job.addResult(MetadataInspection::healthCheck(seeds, taskCounter(job)));
     }));
 }
 
@@ -5254,6 +5301,7 @@ SettingsState MainWindow::buildSettingsState() const
     settings.nsfwLevel = optNSFWLevel;
     settings.filterGalleryNSFW = optFilterGalleryNSFW;
     settings.galleryNsfwMode = optGalleryNSFWMode;
+    settings.galleryRuleMatch = optGalleryRuleMatch;
     settings.galleryNsfwRulesText = optGalleryNSFWRules.join(", ");
     settings.renderThreadCount = optRenderThreadCount;
     settings.restoreTreeState = optRestoreTreeState;
@@ -5297,6 +5345,7 @@ void MainWindow::assignSettingsOptions(const SettingsState &state)
     optNSFWLevel = state.nsfwLevel;
     optFilterGalleryNSFW = state.filterGalleryNSFW;
     optGalleryNSFWMode = state.galleryNsfwMode;
+    optGalleryRuleMatch = state.galleryRuleMatch;
     optGalleryNSFWRules = state.galleryNsfwRules();
     optRenderThreadCount = qMax(1, state.renderThreadCount);
     optRestoreTreeState = state.restoreTreeState;
@@ -5429,6 +5478,7 @@ void MainWindow::applySettingsState(SettingsState state)
     const QStringList newGalleryNsfwRules = state.galleryNsfwRules();
     const bool galleryNsfwChanged = optFilterGalleryNSFW != state.filterGalleryNSFW
         || optGalleryNSFWMode != state.galleryNsfwMode
+        || optGalleryRuleMatch != state.galleryRuleMatch
         || optGalleryNSFWRules != newGalleryNsfwRules
         || (state.filterGalleryNSFW && state.galleryNsfwMode == 1 &&
             (optBlurRadius != state.blurRadius || optDownscaleBlur != state.downscaleBlur || optBlurProcessWidth != state.blurProcessWidth));
@@ -6118,7 +6168,10 @@ void MainWindow::loadUserGalleryCache() {
 
 // 保存缓存
 void MainWindow::saveUserGalleryCache() {
-    UserGalleryCache::save(qApp->applicationDirPath() + "/config/user_gallery_cache.json", imageCache);
+    const QString path = qApp->applicationDirPath() + "/config/user_gallery_cache.json";
+    // Serialize snapshots in order; a queued (not running) snapshot can be superseded.
+    galleryCacheWriter.clear();
+    galleryCacheWriter.start([path, snapshot = imageCache] { UserGalleryCache::save(path, snapshot); });
 }
 
 void MainWindow::updateModelListNames()

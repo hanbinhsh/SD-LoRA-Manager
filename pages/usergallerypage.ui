@@ -335,7 +335,7 @@
          <property name="frameShape">
           <enum>QFrame::Shape::NoFrame</enum>
          </property>
-         <layout class="QVBoxLayout" name="layoutUserGalleryFrame">
+         <layout class="QVBoxLayout" name="layoutUserGalleryFrame" stretch="1,0">
           <property name="leftMargin">
            <number>2</number>
           </property>
@@ -389,6 +389,14 @@
          <property name="viewMode">
           <enum>QListView::ViewMode::IconMode</enum>
          </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QLabel" name="lblGalleryScanProgress">
+            <property name="visible"><bool>false</bool></property>
+            <property name="sizePolicy">
+             <sizepolicy hsizetype="Ignored" vsizetype="Fixed"><horstretch>0</horstretch><verstretch>0</verstretch></sizepolicy>
+            </property>
            </widget>
           </item>
          </layout>

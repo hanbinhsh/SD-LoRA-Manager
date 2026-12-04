@@ -47,12 +47,14 @@ void splitCategoryAndTranslation(const QString &text, QString &category, QString
     }
 }
 
-QVector<TranslationCsvEntry> readStream(QTextStream &stream)
+QVector<TranslationCsvEntry> readStream(QTextStream &stream, const TranslationCsv::LineProgress &progress = {})
 {
     QVector<TranslationCsvEntry> rows;
     int rowIndex = 0;
+    int lines = 0;
     while (!stream.atEnd()) {
         QString line = stream.readLine();
+        if (progress && (++lines % 512 == 0)) progress(lines);
         if (line.trimmed().isEmpty()) continue;
 
         QStringList parts = TranslationCsv::parseLine(line);
@@ -78,6 +80,7 @@ QVector<TranslationCsvEntry> readStream(QTextStream &stream)
         if (!entry.tag.isEmpty()) rows.append(entry);
         ++rowIndex;
     }
+    if (progress) progress(lines);
     return rows;
 }
 
@@ -141,13 +144,13 @@ TranslationCsvEntry TranslationCsv::parseEntry(const QStringList &parts)
     return entry;
 }
 
-QVector<TranslationCsvEntry> TranslationCsv::readFile(const QString &path)
+QVector<TranslationCsvEntry> TranslationCsv::readFile(const QString &path, const LineProgress &progress)
 {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) return {};
     QTextStream stream(&file);
     stream.setEncoding(QStringConverter::Utf8);
-    return readStream(stream);
+    return readStream(stream, progress);
 }
 
 QVector<TranslationCsvEntry> TranslationCsv::parseUtf8(const QByteArray &data)

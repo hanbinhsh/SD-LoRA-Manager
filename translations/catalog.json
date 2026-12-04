@@ -1,4 +1,8 @@
 {
+  "正在加载模型与图库记录：%1 / %2": {
+    "zh_CN": "正在加载模型与图库记录：%1 / %2",
+    "en_US": "Loading model and gallery records: %1 / %2"
+  },
   "\n\nNegative prompt:\n": {
     "zh_CN": "\n\nNegative prompt:\n",
     "en_US": "\n\nNegative prompt:\n"
@@ -4147,6 +4151,10 @@
     "zh_CN": "正在加载 WD14 反推历史...",
     "en_US": "Loading WD14 inference history..."
   },
+  "正在加载候选上下文…": {
+    "zh_CN": "正在加载候选上下文…",
+    "en_US": "Loading context candidates…"
+  },
   "正在加载分类视图…": {
     "zh_CN": "正在加载分类视图…",
     "en_US": "Loading category view..."
@@ -4154,6 +4162,10 @@
   "正在加载词表，请稍候...": {
     "zh_CN": "正在加载词表，请稍候...",
     "en_US": "Loading dictionary. Please wait..."
+  },
+  "正在匹配图库候选：": {
+    "zh_CN": "正在匹配图库候选：",
+    "en_US": "Matching gallery candidates:"
   },
   "正在同步元信息... %1/%2": {
     "zh_CN": "正在同步元信息... %1/%2",
@@ -4199,9 +4211,25 @@
     "zh_CN": "正在扫描模型...",
     "en_US": "Scanning models..."
   },
+  "正在扫描模型元信息：%1 / %2": {
+    "zh_CN": "正在扫描模型元信息：%1 / %2",
+    "en_US": "Scanning model metadata: %1 / %2"
+  },
+  "正在扫描模型，已发现：": {
+    "zh_CN": "正在扫描模型，已发现：",
+    "en_US": "Scanning models, found:"
+  },
+  "正在排序自动补全词条…": {
+    "zh_CN": "正在排序自动补全词条…",
+    "en_US": "Sorting autocomplete entries…"
+  },
   "正在显示扫描结果... %1/%2": {
     "zh_CN": "正在显示扫描结果... %1/%2",
     "en_US": "Displaying scan results... %1/%2"
+  },
+  "正在构建自动补全索引：": {
+    "zh_CN": "正在构建自动补全索引：",
+    "en_US": "Building the autocomplete index:"
   },
   "正在检查 %1 个模型的更新...": {
     "zh_CN": "正在检查 %1 个模型的更新...",
@@ -4210,6 +4238,10 @@
   "正在检查更新... %1/%2": {
     "zh_CN": "正在检查更新... %1/%2",
     "en_US": "Checking for updates... %1/%2"
+  },
+  "正在检查模型：%1 / %2": {
+    "zh_CN": "正在检查模型：%1 / %2",
+    "en_US": "Checking models: %1 / %2"
   },
   "正在测试 API Key...": {
     "zh_CN": "正在测试 API Key...",
@@ -4222,6 +4254,10 @@
   "正在等待模型文件分析...": {
     "zh_CN": "正在等待模型文件分析...",
     "en_US": "Waiting for model file analysis..."
+  },
+  "正在统计图库记录：%1 / %2": {
+    "zh_CN": "正在统计图库记录：%1 / %2",
+    "en_US": "Counting gallery records: %1 / %2"
   },
   "正在计算 Hash...": {
     "zh_CN": "正在计算 Hash...",
@@ -4238,6 +4274,14 @@
   "正在读取 user_gallery_cache.json 并统计常用 Tag...": {
     "zh_CN": "正在读取 user_gallery_cache.json 并统计常用 Tag...",
     "en_US": "Reading user_gallery_cache.json and counting frequently used tags..."
+  },
+  "正在读取图库缓存…": {
+    "zh_CN": "正在读取图库缓存…",
+    "en_US": "Reading the gallery cache…"
+  },
+  "正在读取词表 %1 / %2，已读行数：": {
+    "zh_CN": "正在读取词表 %1 / %2，已读行数：",
+    "en_US": "Reading dictionary %1 of %2, lines read:"
   },
   "正在调用 %1 生成提示词...": {
     "zh_CN": "正在调用 %1 生成提示词...",
@@ -5438,6 +5482,10 @@
   "过滤词已重置": {
     "zh_CN": "过滤词已重置",
     "en_US": "Filter tags reset"
+  },
+  "返回模型详情": {
+    "zh_CN": "返回模型详情",
+    "en_US": "Back to model details"
   },
   "返图 NSFW 内容过滤 / Gallery Image NSFW Filter": {
     "zh_CN": "返图 NSFW 内容过滤",

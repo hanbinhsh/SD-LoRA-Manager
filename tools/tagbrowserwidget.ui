@@ -35,7 +35,7 @@
       <attribute name="title">
        <string>Tag 翻译表</string>
       </attribute>
-      <layout class="QVBoxLayout" name="verticalLayoutTranslation">
+      <layout class="QVBoxLayout" name="verticalLayoutTranslation" stretch="0,1,0">
        <property name="spacing">
         <number>10</number>
        </property>
@@ -134,20 +134,22 @@
         </layout>
        </item>
        <item>
-        <widget class="QTableView" name="tableTags"/>
-       </item>
-       <item>
-        <widget class="QLabel" name="lblEmptyState">
-         <property name="text">
-          <string>未加载到 Tag 数据。请先在设置中配置 CSV，或点击“新增”手动创建。</string>
-         </property>
-         <property name="alignment">
-          <set>Qt::AlignmentFlag::AlignCenter</set>
-         </property>
-         <property name="wordWrap">
-          <bool>true</bool>
-         </property>
-        </widget>
+        <layout class="QVBoxLayout" name="translationContent">
+         <item><widget class="QTableView" name="tableTags"/></item>
+         <item>
+          <widget class="QLabel" name="lblEmptyState">
+           <property name="text">
+            <string>未加载到 Tag 数据。请先在设置中配置 CSV，或点击“新增”手动创建。</string>
+           </property>
+           <property name="alignment">
+            <set>Qt::AlignmentFlag::AlignCenter</set>
+           </property>
+           <property name="wordWrap">
+            <bool>true</bool>
+           </property>
+          </widget>
+         </item>
+        </layout>
        </item>
        <item>
         <widget class="QLabel" name="lblStatus">
@@ -162,7 +164,7 @@
       <attribute name="title">
        <string>用户使用 Tag</string>
       </attribute>
-      <layout class="QVBoxLayout" name="verticalLayoutUserTags">
+      <layout class="QVBoxLayout" name="verticalLayoutUserTags" stretch="0,1,0">
        <property name="spacing">
         <number>10</number>
        </property>
@@ -232,20 +234,22 @@
         </layout>
        </item>
        <item>
-        <widget class="QTableView" name="tableUserTags"/>
-       </item>
-       <item>
-        <widget class="QLabel" name="lblUserTagEmptyState">
-         <property name="text">
-          <string>切换到此页面后会读取 user_gallery_cache.json 并统计用户使用过的 Tag。</string>
-         </property>
-         <property name="alignment">
-          <set>Qt::AlignmentFlag::AlignCenter</set>
-         </property>
-         <property name="wordWrap">
-          <bool>true</bool>
-         </property>
-        </widget>
+        <layout class="QVBoxLayout" name="userTagContent">
+         <item><widget class="QTableView" name="tableUserTags"/></item>
+         <item>
+          <widget class="QLabel" name="lblUserTagEmptyState">
+           <property name="text">
+            <string>切换到此页面后会读取 user_gallery_cache.json 并统计用户使用过的 Tag。</string>
+           </property>
+           <property name="alignment">
+            <set>Qt::AlignmentFlag::AlignCenter</set>
+           </property>
+           <property name="wordWrap">
+            <bool>true</bool>
+           </property>
+          </widget>
+         </item>
+        </layout>
        </item>
        <item>
         <widget class="QLabel" name="lblUserTagStatus">

@@ -47,7 +47,7 @@
 #include "pages/aboutpage.h"
 #include "utils/appconfigstore.h"
 
-const QString CURRENT_VERSION = "1.6.4";
+const QString CURRENT_VERSION = "1.6.5";
 const QString GITHUB_REPO_API = "https://api.github.com/repos/hanbinhsh/SD-LoRA-Manager/releases/latest";
 
 const QString DEFAULT_FILTER_TAGS = "BREAK, ADDCOMM, ADDBASE, ADDCOL, ADDROW";
@@ -157,6 +157,8 @@ private:
     QSet<int> pendingToolTabLoads;
     QNetworkAccessManager *netManager = nullptr;
     ModelMeta currentMeta;
+    QString modelDetailPreviewPath;
+    void returnToModelDetail();
 
     // === 收藏夹管理 ===
     // Key: 收藏夹名称, Value: 模型文件名列表 (BaseName)
@@ -316,6 +318,7 @@ private:
     void executeFilter();
 
     int modelUsageStatsToken = 0;
+    QFuture<void> modelUsageFuture;
     int modelScanToken = 0;
     bool modelScanRunning = false;
     bool m_forceResyncPreview = false;
@@ -391,6 +394,7 @@ private:
 
     // Key: 文件绝对路径, Value: 缓存的图片信息
     QMap<QString, UserImageInfo> imageCache;
+    QThreadPool galleryCacheWriter;
     bool userGalleryCacheLoading = false;
     int userGalleryCacheLoadToken = 0;
     bool pendingUserGalleryScan = false;
@@ -433,6 +437,7 @@ private:
     int           optNSFWLevel                                = 1;                // NSFW筛选等级
     bool          optFilterGalleryNSFW                        = false;            // 返图 NSFW 过滤
     int           optGalleryNSFWMode                          = 1;                // 0: 完全隐藏, 1: 高斯模糊
+    int optGalleryRuleMatch = 2;
     QStringList   optGalleryNSFWRules                         = DEFAULT_GALLERY_NSFW_RULES.split(',', Qt::SkipEmptyParts);
     bool          optShowEmptyCollections                     = false;            // 显示空收藏夹
     bool          optCollectionFolderTopLevel                 = false;            // 收藏夹树按 LoRA 根目录作为顶层分类

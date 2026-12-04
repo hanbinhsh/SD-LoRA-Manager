@@ -24,13 +24,13 @@ QLineEdit#editUserTagSearch:focus {
 #btnHome, #btnGallery { background-color: transparent; text-align: left; padding-left: 10px; font-size: 14px; font-weight: bold; color: @primaryText; }
 #btnHome:hover, #btnGallery:hover { background-color: @hoverBg; }
 
-#btnScanLocal, #btnForceUpdate, #btnCheckModelUpdate, #btnOpenUrl, #btnFavorite, #btnShowUserGallery, #btnOpenModelGraph, #btnEditMeta, #btnCopyLoraTag {
+#btnScanLocal, #btnForceUpdate, #btnCheckModelUpdate, #btnOpenUrl, #btnFavorite, #btnShowUserGallery, #btnOpenModelGraph, #btnModelDetailHome, #btnEditMeta, #btnCopyLoraTag {
     background-color: @buttonBg;
     border-radius: 2px;
     color: @accentBlue;
     border: 1px solid @buttonBorder;
 }
-#btnScanLocal:hover, #btnForceUpdate:hover, #btnCheckModelUpdate:hover, #btnOpenUrl:hover, #btnFavorite:hover, #btnShowUserGallery:hover, #btnOpenModelGraph:hover, #btnEditMeta:hover, #btnCopyLoraTag:hover {
+#btnScanLocal:hover, #btnForceUpdate:hover, #btnCheckModelUpdate:hover, #btnOpenUrl:hover, #btnFavorite:hover, #btnShowUserGallery:hover, #btnOpenModelGraph:hover, #btnModelDetailHome:hover, #btnEditMeta:hover, #btnCopyLoraTag:hover {
     background-color: @selectionBg;
     color: @whiteText;
 }

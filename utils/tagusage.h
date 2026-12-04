@@ -4,6 +4,7 @@
 #include <QMap>
 #include <QStringList>
 #include <QVector>
+#include <functional>
 
 namespace TagUsage {
 
@@ -30,6 +31,7 @@ struct Statistics {
 };
 
 QStringList promptTags(const QString &prompt);
-Statistics readCache(const QString &path, Scope scope = Both);
+using Progress = std::function<void(int, int)>;
+Statistics readCache(const QString &path, Scope scope = Both, const Progress &progress = {});
 
 }

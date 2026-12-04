@@ -33,7 +33,7 @@ QString elided(const QFontMetrics &metrics, const QString &text, int width)
 
 } // namespace
 
-QVector<Wd14BatchItem> scanWd14BatchFolder(const QString &folder, bool recursive)
+QVector<Wd14BatchItem> scanWd14BatchFolder(const QString &folder, bool recursive, const std::function<void(int)> &progress)
 {
     QVector<Wd14BatchItem> items;
     const QDirIterator::IteratorFlags flags = recursive
@@ -46,6 +46,7 @@ QVector<Wd14BatchItem> scanWd14BatchFolder(const QString &folder, bool recursive
         item.imagePath = QFileInfo(path).absoluteFilePath();
         item.txtPath = QFileInfo(path).absolutePath() + '/' + QFileInfo(path).completeBaseName() + ".txt";
         items.append(item);
+        if (progress) progress(items.size());
     }
     std::sort(items.begin(), items.end(), [](const Wd14BatchItem &a, const Wd14BatchItem &b) {
         return QString::localeAwareCompare(a.imagePath, b.imagePath) < 0;

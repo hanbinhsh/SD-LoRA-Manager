@@ -5,6 +5,7 @@
 #include <QSet>
 #include <QString>
 #include <QStringList>
+#include <QTimer>
 #include <QWidget>
 
 #include "downloadmodels.h"
@@ -23,7 +24,7 @@ class DownloadsPage : public QWidget
     Q_OBJECT
 
 public:
-    explicit DownloadsPage(QWidget *parent = nullptr);
+    explicit DownloadsPage(QWidget *parent = nullptr, const QString &metadataCachePath = {});
     ~DownloadsPage() override;
 
     QPushButton *checkSelectedButton() const;
@@ -68,13 +69,13 @@ public:
     void applyCardSearchFilter();
 
     void setMetadataScanRunning(bool running);
+    void setMetadataScanProgress(int done, int total);
     void setMetadataScanItems(const QVector<MetadataScanItem> &items);
     QStringList checkedMetadataScanFilePaths() const;
     void updateMetadataScanItemStatus(const QString &filePath, const QString &status, const QString &category, const QString &lastSyncedAt = QString(), const QString &lastSyncedSource = QString());
     void setHealthCheckRunning(bool running);
+    void setHealthCheckProgress(int done, int total);
     void setHealthIssues(const QVector<MetadataHealthIssue> &issues);
-    void loadMetadataResultCache();
-    void saveMetadataResultCache() const;
 
 signals:
     void cardSelectionChanged();
@@ -104,10 +105,13 @@ private:
     bool cardMatchesSearch(const DownloadCardWidgets &card) const;
     void updateSelectionSummary(int selectedCurrent, int currentTotal, int selectedTotal);
     QString currentMetadataCategory() const;
-    bool metadataItemMatchesCurrentCategory(const MetadataScanItem &item) const;
+    void ensureMetadataCacheLoaded();
+    void saveMetadataResultCache() const;
+    void refreshHealthTable();
     void refreshMetadataScanTable();
     void updateMetadataActionButtons();
     void updateMetadataSelectionSummary();
+    void setVisibleMetadataChecks(bool checked);
     void updateSelectedMetadataIdentityLabel();
     void applyMetadataTableColumnLayout();
     void applyHealthTableColumnLayout();
@@ -115,12 +119,16 @@ private:
     void setCurrentMetadataCategoryChecked(bool checked);
     void clearMetadataSelection();
     void copySelectedHealthIssues() const;
-    QString metadataResultCachePath() const;
+    const QString m_metadataResultCachePath;
 
     Ui::DownloadsPage *ui = nullptr;
     QHash<QString, DownloadCardWidgets> m_cards;
     QVector<MetadataScanItem> m_metadataScanItems;
     QVector<MetadataHealthIssue> m_healthIssues;
+    QHash<QString, int> m_duplicateCounts;
+    QHash<QString, QTableWidgetItem *> m_metadataNameItems;
+    QTimer m_metadataSaveTimer;
+    bool m_metadataCacheLoaded = false;
     bool m_cacheRestoring = false;
     int m_cardBatchDepth = 0;
     QSet<QString> m_dirtyCardCategories;

@@ -1118,7 +1118,7 @@ UsageAnalysisWidget::UsageAnalysisWidget(QWidget *parent)
     ui->comboSpaceScope->addItem(AppText::tr("仅模型文件"), 0);
     ui->comboSpaceScope->addItem(AppText::tr("仅附属文件"), 1);
     connect(ui->comboSpaceScope, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-            [this](int) { refreshDiskSpace(); });
+            [this](int) { m_dirtyPages.insert(ui->tabDiskSpace); refreshVisiblePage(); });
 
     setupTable(ui->tableLargestModels, true);
     ui->tableLargestModels->setColumnCount(4);
@@ -1197,11 +1197,8 @@ UsageAnalysisWidget::UsageAnalysisWidget(QWidget *parent)
         rebuildGraphIndexAndView(doRelayout);
     });
 
-    connect(ui->tabUsage, &QTabWidget::currentChanged, this, [this](int index) {
-        if (ui->tabUsage->widget(index) == ui->tabTagModelGraph && m_graphIndexDirty) {
-            scheduleGraphRebuild(true);
-        }
-    });
+    connect(ui->tabUsage, &QTabWidget::currentChanged, this, &UsageAnalysisWidget::refreshVisiblePage);
+    connect(ui->tabAnalysisTables, &QTabWidget::currentChanged, this, &UsageAnalysisWidget::refreshVisiblePage);
 
     setupTable(ui->tableGraphNeighbors, true);
     ui->tableGraphNeighbors->verticalHeader()->setVisible(false);
@@ -1357,6 +1354,9 @@ UsageAnalysisWidget::UsageAnalysisWidget(QWidget *parent)
 
     connect(ui->btnRefreshAnalysis, &QPushButton::clicked, this, &UsageAnalysisWidget::requestRefresh);
     connect(ui->editSearchModels, &QLineEdit::textChanged, this, &UsageAnalysisWidget::onSearchTextChanged);
+    connect(ui->tableModels->model(), &QAbstractItemModel::layoutChanged, this, [this]() {
+        if (!ui->editSearchModels->text().isEmpty()) onSearchTextChanged(ui->editSearchModels->text());
+    });
     connect(ui->btnExportAnalysisCsv, &QPushButton::clicked, this, &UsageAnalysisWidget::onExportAnalysisCsvClicked);
     setStatus("等待模型库数据。");
 }
@@ -1368,25 +1368,63 @@ UsageAnalysisWidget::~UsageAnalysisWidget()
     delete ui;
 }
 
+void UsageAnalysisWidget::setAnalysisProgress(int done, int total)
+{
+    const QString text = AppText::tr("正在加载模型与图库记录：%1 / %2").arg(done).arg(total);
+    for (auto *label : {ui->lblAnalysisLoading, ui->lblSpaceLoading, ui->lblGraphDataLoading}) {
+        label->setText(text);
+        label->show();
+    }
+}
+
 void UsageAnalysisWidget::setAnalysisData(const UsageAnalysisData &data)
 {
+    for (auto *label : {ui->lblAnalysisLoading, ui->lblSpaceLoading, ui->lblGraphDataLoading})
+        label->hide();
     analysisData = data;
     m_parsedGraphImages.clear();
     m_parsedGraphImagesReady = false;
     m_graphIndexDirty = true;
 
-    refreshSummary();
-    refreshCharts();
-    refreshDiskSpace();
-    refreshModelTable();
-
-    // 仅当用户当前正处于「Tag 与模型图谱」标签页时才触发后台加载，进入「模型使用分析」不产生图谱开销
-    if (ui->tabUsage && ui->tabUsage->currentWidget() == ui->tabTagModelGraph) {
-        scheduleGraphRebuild(true);
-    }
+    ++m_graphBuildToken;
+    m_dirtyPages = {ui->tabAnalysis, ui->tabDiskSpace, ui->tabTopUsed, ui->tabTopTags,
+                    ui->tabBaseModels, ui->tabAllModels};
     setStatus(QString("已载入 %1 个模型，缓存图片 %2 张。")
                   .arg(analysisData.models.size())
                   .arg(analysisData.galleryImageCount));
+    refreshVisiblePage();
+}
+
+void UsageAnalysisWidget::showEvent(QShowEvent *event)
+{
+    QWidget::showEvent(event);
+    if (m_refreshOnShow) {
+        m_refreshOnShow = false;
+        emit requestRefresh();
+    }
+    refreshVisiblePage();
+}
+
+void UsageAnalysisWidget::refreshVisiblePage()
+{
+    if (!isVisible()) return;
+    QWidget *page = ui->tabUsage->currentWidget();
+    if (page == ui->tabTagModelGraph) {
+        if (m_graphIndexDirty) scheduleGraphRebuild(true);
+        return;
+    }
+    if (page == ui->tabDiskSpace) {
+        if (m_dirtyPages.remove(page)) refreshDiskSpace();
+        return;
+    }
+    if (page != ui->tabAnalysis) return;
+    if (m_dirtyPages.remove(page)) refreshSummary();
+    page = ui->tabAnalysisTables->currentWidget();
+    if (!m_dirtyPages.remove(page)) return;
+    if (page == ui->tabTopUsed) refreshTopModels();
+    else if (page == ui->tabTopTags) refreshTopTags();
+    else if (page == ui->tabBaseModels) refreshBaseModels();
+    else if (page == ui->tabAllModels) refreshModelTable();
 }
 
 void UsageAnalysisWidget::refreshSummary()
@@ -1409,17 +1447,14 @@ void UsageAnalysisWidget::refreshSummary()
     ui->lblSummaryUnused->setText(QString::number(qMax(0, analysisData.models.size() - used)));
 }
 
-void UsageAnalysisWidget::refreshCharts()
+void UsageAnalysisWidget::refreshTopModels()
 {
     QVector<const UsageAnalysisModel *> usedModels;
-    QMap<QString, int> baseCounts;
     for (const UsageAnalysisModel &model : analysisData.models) {
         if (model.usageCount > 0) usedModels.append(&model);
-        const QString base = model.baseModel.trimmed().isEmpty() ? "Unknown" : model.baseModel.trimmed();
-        baseCounts[base] += 1;
     }
 
-    std::sort(usedModels.begin(), usedModels.end(), [](const auto *a, const auto *b) {
+    std::partial_sort(usedModels.begin(), usedModels.begin() + qMin(20, usedModels.size()), usedModels.end(), [](const auto *a, const auto *b) {
         if (a->usageCount != b->usageCount) return a->usageCount > b->usageCount;
         return QString::localeAwareCompare(a->displayName, b->displayName) < 0;
     });
@@ -1449,18 +1484,29 @@ void UsageAnalysisWidget::refreshCharts()
     }
     ui->tableTopUsed->setSortingEnabled(true);
     ui->tableTopUsed->sortItems(2, Qt::DescendingOrder);
+}
 
+void UsageAnalysisWidget::refreshTopTags()
+{
     QVector<QPair<QString, int>> tagRows;
     for (auto it = analysisData.positiveTagCounts.cbegin(); it != analysisData.positiveTagCounts.cend(); ++it) {
         tagRows.append(qMakePair(it.key(), it.value()));
     }
-    std::sort(tagRows.begin(), tagRows.end(), [](const auto &a, const auto &b) {
+    std::partial_sort(tagRows.begin(), tagRows.begin() + qMin(20, tagRows.size()), tagRows.end(), [](const auto &a, const auto &b) {
         if (a.second != b.second) return a.second > b.second;
         return QString::localeAwareCompare(a.first, b.first) < 0;
     });
     if (tagRows.size() > 20) tagRows.resize(20);
     fillTopTable(ui->tableTopTags, tagRows, "Tag");
+}
 
+void UsageAnalysisWidget::refreshBaseModels()
+{
+    QMap<QString, int> baseCounts;
+    for (const auto &model : std::as_const(analysisData.models)) {
+        const QString base = model.baseModel.trimmed();
+        ++baseCounts[base.isEmpty() ? QStringLiteral("Unknown") : base];
+    }
     QVector<QPair<QString, int>> baseRows;
     for (auto it = baseCounts.cbegin(); it != baseCounts.cend(); ++it) {
         baseRows.append(qMakePair(it.key(), it.value()));
@@ -1528,10 +1574,10 @@ void UsageAnalysisWidget::refreshDiskSpace()
     for (const UsageAnalysisModel &m : analysisData.models) {
         if (bytesOf(m) > 0) sorted.append(&m);
     }
-    std::sort(sorted.begin(), sorted.end(), [&bytesOf](const UsageAnalysisModel *a, const UsageAnalysisModel *b) {
+    const int limit = qMin(50, sorted.size());
+    std::partial_sort(sorted.begin(), sorted.begin() + limit, sorted.end(), [&bytesOf](const UsageAnalysisModel *a, const UsageAnalysisModel *b) {
         return bytesOf(*a) > bytesOf(*b);
     });
-    const int limit = qMin(50, sorted.size());
 
     ui->tableLargestModels->setSortingEnabled(false);
     ui->tableLargestModels->clearContents();
@@ -1578,11 +1624,7 @@ void UsageAnalysisWidget::fillTopTable(QTableWidget *table, const QVector<QPair<
 
 void UsageAnalysisWidget::refreshModelTable()
 {
-    const QString query = ui->editSearchModels->text().trimmed();
-    QVector<UsageAnalysisModel> rows;
-    for (const UsageAnalysisModel &model : analysisData.models) {
-        if (modelMatchesSearch(model, query)) rows.append(model);
-    }
+    const auto &rows = std::as_const(analysisData.models);
 
     ui->tableModels->setSortingEnabled(false);
     ui->tableModels->setRowCount(rows.size());
@@ -1590,6 +1632,7 @@ void UsageAnalysisWidget::refreshModelTable()
         const UsageAnalysisModel &model = rows[row];
         auto *nameItem = new QTableWidgetItem(model.displayName);
         nameItem->setData(Qt::UserRole, model.filePath);
+        nameItem->setData(Qt::UserRole + 1, row);
         ui->tableModels->setItem(row, 0, nameItem);
         ui->tableModels->setItem(row, 1, new QTableWidgetItem(model.baseModel.isEmpty() ? "Unknown" : model.baseModel));
         ui->tableModels->setItem(row, 2, new QTableWidgetItem(model.localEdited ? "本地/已编辑" : "Civitai"));
@@ -1599,7 +1642,7 @@ void UsageAnalysisWidget::refreshModelTable()
         ui->tableModels->setItem(row, 6, new QTableWidgetItem(model.filePath));
     }
     ui->tableModels->setSortingEnabled(true);
-    ui->lblAnalysisStatus->setText(AppText::tr("显示 %1 / %2 个模型").arg(rows.size()).arg(analysisData.models.size()));
+    onSearchTextChanged(ui->editSearchModels->text());
 }
 
 bool UsageAnalysisWidget::modelMatchesSearch(const UsageAnalysisModel &model, const QString &query) const
@@ -1612,9 +1655,20 @@ bool UsageAnalysisWidget::modelMatchesSearch(const UsageAnalysisModel &model, co
         || model.filePath.contains(query, Qt::CaseInsensitive);
 }
 
-void UsageAnalysisWidget::onSearchTextChanged(const QString &)
+void UsageAnalysisWidget::onSearchTextChanged(const QString &text)
 {
-    refreshModelTable();
+    if (m_dirtyPages.contains(ui->tabAllModels)) return;
+    const QString query = text.trimmed();
+    int visible = 0;
+    for (int row = 0; row < ui->tableModels->rowCount(); ++row) {
+        const auto *item = ui->tableModels->item(row, 0);
+        if (!item) continue;
+        const int index = item->data(Qt::UserRole + 1).toInt();
+        const bool matches = modelMatchesSearch(analysisData.models.at(index), query);
+        if (ui->tableModels->isRowHidden(row) == matches) ui->tableModels->setRowHidden(row, !matches);
+        if (matches) ++visible;
+    }
+    ui->lblAnalysisStatus->setText(AppText::tr("显示 %1 / %2 个模型").arg(visible).arg(analysisData.models.size()));
 }
 
 void UsageAnalysisWidget::onExportAnalysisCsvClicked()

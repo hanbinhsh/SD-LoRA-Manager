@@ -1,4 +1,5 @@
 #include "pages/usergallerypage.h"
+#include "widgets/galleryviewport.h"
 #include "ui_usergallerypage.h"
 
 #include "core/modelitemroles.h"
@@ -17,6 +18,7 @@
 #include <QDesktopServices>
 #include <QDir>
 #include <QDirIterator>
+#include <QElapsedTimer>
 #include <QFileInfo>
 #include <QFutureWatcher>
 #include <QGuiApplication>
@@ -40,6 +42,44 @@
 #include <utility>
 
 namespace {
+struct PreparedGalleryImage {
+    UserImageInfo info;
+    QStringList positiveKeys, negativeKeys;
+    bool nsfw = false;
+};
+struct GalleryScanResult {
+    QList<PreparedGalleryImage> rows;
+    GalleryTagIndex tags;
+    QMap<QString, UserImageInfo> updates;
+};
+
+bool matchesTagKeys(const QSet<QString> &selected, const QStringList &positive, const QStringList &negative)
+{
+    return std::all_of(selected.cbegin(), selected.cend(), [&](const QString &tag) {
+        return std::binary_search(positive.cbegin(), positive.cend(), tag)
+            || std::binary_search(negative.cbegin(), negative.cend(), tag);
+    });
+}
+
+QStringList normalizedLoras(const QStringList &filters)
+{
+    QStringList result;
+    for (const QString &filter : filters) {
+        const QString name = GalleryMetadata::cleanModelOrLoraBaseName(filter).toLower();
+        if (!name.isEmpty() && !result.contains(name)) result.append(name);
+    }
+    return result;
+}
+
+bool matchesLoras(const UserImageInfo &info, const QStringList &filters)
+{
+    return std::all_of(filters.cbegin(), filters.cend(), [&](const QString &name) {
+        return std::any_of(info.parsedLoras.cbegin(), info.parsedLoras.cend(), [&](const auto &entry) {
+            return GalleryMetadata::cleanModelOrLoraBaseName(entry.name).compare(name, Qt::CaseInsensitive) == 0;
+        });
+    });
+}
+
 FlowChipButton *setupChipButton(FlowChipButton *button,
                                 const QString &tooltip,
                                 const QString &tagSource = QString())
@@ -91,6 +131,7 @@ UserGalleryPage::UserGalleryPage(QWidget *parent)
 
     // 2. 初始化右侧上方 Tag 流式控件
     m_tagFlowWidget = new TagFlowWidget();
+    m_tagFlowWidget->setPixmapCacheEnabled(false);
     m_tagFlowWidget->setAutoExpandOnScroll(true);
     m_tagFlowWidget->setObjectName("tagFlowContainer");
     m_tagFlowWidget->setAttribute(Qt::WA_TranslucentBackground);
@@ -143,7 +184,9 @@ UserGalleryPage::UserGalleryPage(QWidget *parent)
     });
     connect(ui->btnClearUserTagSelection, &QPushButton::clicked, this, [this]() {
         m_extraLoraFilters.clear();
-        if (m_tagFlowWidget) m_tagFlowWidget->clearSelectedTags();
+        const QSignalBlocker blocker(m_tagFlowWidget);
+        m_tagFlowWidget->clearSelectedTags();
+        applyTagFilter({}, true);
     });
     if (ui->btnOpenGalleryGraph) {
         connect(ui->btnOpenGalleryGraph, &QPushButton::clicked, this, [this]() {
@@ -166,7 +209,6 @@ UserGalleryPage::UserGalleryPage(QWidget *parent)
                 else if (index == 2) mode = TagFlowWidget::SortByGivenOrder;
                 else if (index == 3) mode = TagFlowWidget::SortByCategory;
                 if (m_tagFlowWidget) m_tagFlowWidget->setSortMode(mode);
-                if (index == 2) refreshTagFlowStats(false);
             });
 
     m_tagSearchDebounceTimer = new QTimer(this);
@@ -227,6 +269,15 @@ void UserGalleryPage::setImageCache(const QMap<QString, UserImageInfo> *cache)
 
 void UserGalleryPage::setOptions(const UserGalleryOptions &options)
 {
+    const bool hide = options.filterNsfw && options.nsfwMode == 0;
+    if (hide != (m_options.filterNsfw && m_options.nsfwMode == 0) ||
+        (hide && (options.nsfwRules != m_options.nsfwRules || options.ruleMatch != m_options.ruleMatch)))
+        m_indexedRows = -1;
+    if (imageCount()) {
+        m_nsfwRulesDirty |= options.nsfwRules != m_options.nsfwRules || options.ruleMatch != m_options.ruleMatch;
+        m_nsfwVisibilityDirty |= (options.filterNsfw && options.nsfwMode == 0)
+            != (m_options.filterNsfw && m_options.nsfwMode == 0);
+    }
     m_options = options;
 }
 
@@ -302,6 +353,7 @@ UserGalleryFilterState UserGalleryPage::filterState() const
 
 void UserGalleryPage::invalidateAndReset()
 {
+    ui->lblGalleryScanProgress->hide();
     m_scanFuture.cancel();
     ++m_generation;
     ++m_layoutGeneration;
@@ -318,7 +370,12 @@ void UserGalleryPage::shutdown()
 
 void UserGalleryPage::clearGalleryView()
 {
+    ui->lblGalleryScanProgress->hide();
     m_itemByPath.clear();
+    m_visibleRows.clear();
+    m_galleryTags.entries.clear();
+    m_selectedTagKeys.clear();
+    m_indexedRows = -1;
     if (ui && ui->listUserImages) {
         ui->listUserImages->clear();
     }
@@ -382,7 +439,7 @@ QSet<QString> UserGalleryPage::allImagePaths() const
 
 bool UserGalleryPage::isImageNsfw(const QString &prompt, const QStringList &cleanTags) const
 {
-    return GalleryMetadata::matchesPositivePromptNsfwRules(prompt, cleanTags, m_options.nsfwRules);
+    return GalleryMetadata::matchesPositivePromptNsfwRules(prompt, cleanTags, m_options.nsfwRules, m_options.ruleMatch);
 }
 
 bool UserGalleryPage::isImageNsfwByPath(const QString &imagePath) const
@@ -412,21 +469,54 @@ bool UserGalleryPage::isImageNsfwByPath(const QString &imagePath) const
 
 void UserGalleryPage::refreshNsfwDisplay()
 {
-    if (!ui || !ui->listUserImages || ui->listUserImages->count() == 0) return;
-
-    resetThumbLoading();
+    m_nsfwRefreshPending = !isVisible();
+    if (m_nsfwRefreshPending) return;
+    const bool reclassify = std::exchange(m_nsfwRulesDirty, false);
+    bool visibilityChanged = std::exchange(m_nsfwVisibilityDirty, false);
+    if (!imageCount()) return;
+    const bool hide = m_options.filterNsfw && m_options.nsfwMode == 0;
     ui->listUserImages->setUpdatesEnabled(false);
-    for (int i = 0; i < ui->listUserImages->count(); ++i) {
-        QListWidgetItem *item = ui->listUserImages->item(i);
-        if (!item) continue;
-        const bool isNsfw = isImageNsfw(item->data(ROLE_USER_IMAGE_PROMPT).toString(),
-                                        item->data(ROLE_USER_IMAGE_TAGS).toStringList());
-        item->setData(ROLE_USER_IMAGE_NSFW, isNsfw);
-        item->setIcon(m_placeholderIcon);
-        item->setData(ROLE_PREVIEW_PLACEHOLDER, true);
+    auto invalidateThumb = [this](QListWidgetItem *item, const QString &path) {
+        if (m_loadedThumbPaths.remove(path)) {
+            item->setIcon(m_placeholderIcon);
+            item->setData(ROLE_PREVIEW_PLACEHOLDER, true);
+        }
+    };
+    if (reclassify) {
+        for (auto it = m_itemByPath.cbegin(); it != m_itemByPath.cend(); ++it) {
+            auto *item = it.value();
+            const bool old = item->data(ROLE_USER_IMAGE_NSFW).toBool();
+            const bool hit = isImageNsfw(item->data(ROLE_USER_IMAGE_PROMPT).toString(),
+                                         item->data(ROLE_USER_IMAGE_TAGS).toStringList());
+            if (old != hit) {
+                item->setData(ROLE_USER_IMAGE_NSFW, hit);
+                visibilityChanged |= hide;
+            }
+            if (old || hit) invalidateThumb(item, it.key());
+        }
+    } else {
+        const auto loaded = m_loadedThumbPaths;
+        for (const auto &path : loaded) {
+            auto *item = m_itemByPath.value(path);
+            if (item && item->data(ROLE_USER_IMAGE_NSFW).toBool()) invalidateThumb(item, path);
+        }
     }
     ui->listUserImages->setUpdatesEnabled(true);
-    refreshTagFlowStats(true, false);
+    const bool hadHero = !m_currentImagePath.isEmpty();
+    auto *current = m_itemByPath.value(m_currentImagePath);
+    if (hide && current && current->data(ROLE_USER_IMAGE_NSFW).toBool()) clearPromptView();
+    if (visibilityChanged) {
+        m_indexedRows = -1;
+        refreshTagFlowStats(true, false);
+    }
+    if (hadHero) emit filteredHeroChanged(m_currentImagePath);
+    scheduleVisibleThumbLoad();
+}
+
+void UserGalleryPage::showEvent(QShowEvent *event)
+{
+    QWidget::showEvent(event);
+    if (m_nsfwRefreshPending) refreshNsfwDisplay();
     scheduleVisibleThumbLoad();
 }
 
@@ -442,80 +532,27 @@ void UserGalleryPage::resetThumbLoading()
 
 void UserGalleryPage::scheduleVisibleThumbLoad()
 {
-    if (!m_thumbLoadTimer) return;
+    if (!m_thumbLoadTimer || m_thumbLoadTimer->isActive()) return;
     m_thumbLoadTimer->start(30);
 }
 
 void UserGalleryPage::dispatchVisibleThumbLoad()
 {
-    if (!ui->listUserImages || ui->listUserImages->count() == 0 || !m_threadPool) return;
-
-    const QRect visibleRect = ui->listUserImages->viewport()->rect();
-    if (visibleRect.isEmpty()) return;
-
-    const QRect prefetchRect = visibleRect.adjusted(-visibleRect.width(),
-                                                    -visibleRect.height(),
-                                                    visibleRect.width(),
-                                                    visibleRect.height());
-    const QPoint centerPoint = visibleRect.center();
-
-    struct ThumbCandidate {
-        int priority = 2;
-        int distance = 0;
-        QString path;
-    };
-
-    QList<ThumbCandidate> candidates;
-    candidates.reserve(ui->listUserImages->count());
-
-    for (int i = 0; i < ui->listUserImages->count(); ++i) {
-        QListWidgetItem *item = ui->listUserImages->item(i);
-        if (!item || item->isHidden()) continue;
-
-        const QString path = item->data(ROLE_USER_IMAGE_PATH).toString();
-        if (path.isEmpty()) continue;
-        if (m_loadedThumbPaths.contains(path) || m_queuedThumbPaths.contains(path)) continue;
+    if (m_isShuttingDown || !isVisible() || !m_threadPool) return;
+    auto &view = *ui->listUserImages;
+    const int capacity = qMax(8, m_threadPool->maxThreadCount() * 2);
+    if (m_queuedThumbPaths.size() >= capacity) return;
+    const auto candidates = GalleryViewport::nearby(view, m_visibleRows.size(), [this](int i) { return m_visibleRows.at(i); });
+    for (const auto &candidate : candidates) {
+        const QString path = candidate.item->data(ROLE_USER_IMAGE_PATH).toString();
+        if (path.isEmpty() || m_loadedThumbPaths.contains(path) || m_queuedThumbPaths.contains(path)) continue;
         if (m_failedThumbLoads.value(path) >= 3) continue;
-
-        const QRect itemRect = ui->listUserImages->visualItemRect(item);
-        if (!itemRect.isValid() || itemRect.isEmpty()) continue;
-
-        ThumbCandidate candidate;
-        candidate.path = path;
-        candidate.distance = qAbs(itemRect.center().y() - centerPoint.y())
-                           + qAbs(itemRect.center().x() - centerPoint.x());
-        if (itemRect.intersects(visibleRect)) {
-            candidate.priority = 0;
-        } else if (itemRect.intersects(prefetchRect)) {
-            candidate.priority = 1;
-        }
-        candidates.append(candidate);
-    }
-
-    if (candidates.isEmpty()) return;
-
-    const int threadCount = qMax(1, m_threadPool->maxThreadCount());
-    const int maxLaunchPerPass = qMax(8, threadCount * 2);
-    const int topCount = qMin(candidates.size(), maxLaunchPerPass);
-    std::partial_sort(candidates.begin(), candidates.begin() + topCount, candidates.end(),
-                      [](const ThumbCandidate &a, const ThumbCandidate &b) {
-        if (a.priority != b.priority) return a.priority < b.priority;
-        return a.distance < b.distance;
-    });
-
-    int launched = 0;
-    for (int idx = 0; idx < topCount; ++idx) {
-        const ThumbCandidate &candidate = candidates.at(idx);
-        if (candidate.priority > 1 && launched >= threadCount) break;
-
-        const QString taskId = QStringLiteral("USERGALLERY|%1|%2")
-                                   .arg(m_generation)
-                                   .arg(candidate.path);
-        auto *task = new IconLoaderTask(candidate.path, 140, 4, this, taskId);
+        const QString id = QStringLiteral("USERGALLERY|%1|%2").arg(m_generation).arg(path);
+        auto *task = new IconLoaderTask(path, 140, 4, this, id);
         task->setAutoDelete(true);
         m_threadPool->start(task);
-        m_queuedThumbPaths.insert(candidate.path);
-        ++launched;
+        m_queuedThumbPaths.insert(path);
+        if (m_queuedThumbPaths.size() >= capacity) break;
     }
 }
 
@@ -537,7 +574,7 @@ void UserGalleryPage::onIconLoaded(const QString &id, const QImage &image)
     if (image.isNull()) {
         const int failureCount = m_failedThumbLoads.value(filePath) + 1;
         m_failedThumbLoads.insert(filePath, failureCount);
-        if (failureCount < 3) scheduleVisibleThumbLoad();
+        scheduleVisibleThumbLoad();
         return;
     }
 
@@ -563,28 +600,14 @@ void UserGalleryPage::applyExternalImageUpdate(const QString &filePath,
                                                const QPixmap &originalPix,
                                                const QIcon &originalIcon)
 {
-    if (!ui || !ui->listUserImages) return;
-    bool updated = false;
-    QPixmap blurredPix;
-    for (int i = 0; i < ui->listUserImages->count(); ++i) {
-        QListWidgetItem *item = ui->listUserImages->item(i);
-        if (item && item->data(ROLE_USER_IMAGE_PATH).toString() == filePath) {
-            const bool blurNsfw = m_options.filterNsfw && m_options.nsfwMode == 1
-                               && item->data(ROLE_USER_IMAGE_NSFW).toBool();
-            if (blurNsfw) {
-                if (blurredPix.isNull()) blurredPix = ImagePresentation::applyNSFWBlur(originalPix);
-                item->setIcon(QIcon(ImagePresentation::applyRoundedMask(blurredPix, 4)));
-            } else {
-                item->setIcon(originalIcon);
-            }
-            item->setData(ROLE_PREVIEW_PLACEHOLDER, false);
-            updated = true;
+    if (auto *item = m_itemByPath.value(filePath)) {
+        if (m_options.filterNsfw && m_options.nsfwMode == 1 && item->data(ROLE_USER_IMAGE_NSFW).toBool()) {
+            item->setIcon(QIcon(ImagePresentation::applyRoundedMask(ImagePresentation::applyNSFWBlur(originalPix), 4)));
+        } else {
+            item->setIcon(originalIcon);
         }
-    }
-    if (updated) {
-        m_queuedThumbPaths.remove(filePath);
+        item->setData(ROLE_PREVIEW_PLACEHOLDER, false);
         m_loadedThumbPaths.insert(filePath);
-        scheduleVisibleThumbLoad();
     }
 }
 
@@ -602,18 +625,12 @@ void UserGalleryPage::startScan(const QStringList &validGalleryPaths,
     const bool wantSummaryHashMatch = (!isGlobalMode && (m_options.matchMode == 1 || m_options.matchMode == 2));
     const bool strictSummaryHashMatch = (!isGlobalMode && m_options.matchMode == 2);
 
-    QString scanPrefix;
-    if (isGlobalMode) {
-        scanPrefix = "正在扫描所有本地图片";
-    } else if (strictSummaryHashMatch) {
-        scanPrefix = QString("正在扫描使用 '%1' 的图片 (严格摘要值匹配)").arg(displayName);
-    } else if (wantSummaryHashMatch) {
-        scanPrefix = QString("正在扫描使用 '%1' 的图片 (摘要值匹配)").arg(displayName);
-    } else {
-        scanPrefix = QString("正在扫描使用 '%1' 的图片").arg(displayName);
-    }
-
-    emit statusMessage(scanPrefix + "...");
+    const QString scanPrefix = AppText::tr("扫描图片");
+    const QString matchLabel = strictSummaryHashMatch ? AppText::tr("严格摘要匹配")
+                             : wantSummaryHashMatch ? AppText::tr("摘要/名称匹配") : AppText::tr("名称匹配");
+    ui->lblGalleryScanProgress->setToolTip(isGlobalMode ? QString() : displayName + " (" + matchLabel + ")");
+    ui->lblGalleryScanProgress->setText(AppText::tr("正在后台扫描图片..."));
+    ui->lblGalleryScanProgress->show();
 
     const QMap<QString, UserImageInfo> currentCacheCopy = m_imageCache ? *m_imageCache : QMap<QString, UserImageInfo>{};
     const int matchMode = m_options.matchMode;
@@ -626,14 +643,14 @@ void UserGalleryPage::startScan(const QStringList &validGalleryPaths,
 
     QThreadPool *workerPool = m_backgroundThreadPool ? m_backgroundThreadPool : QThreadPool::globalInstance();
     const int parseThreads = qBound(1, workerPool->maxThreadCount(), 4);
-    using ScanResult = QPair<QList<UserImageInfo>, QMap<QString, UserImageInfo>>;
+    const auto scanOptions = m_options;
     auto future = QtConcurrent::run(
         workerPool,
         [modelInput, matchMode, isGlobalMode, recursive, splitOnNewline, filterTags,
          currentCacheCopy, validGalleryPaths, scannedCount, matchedCount, comfyModelNameFallback,
-         parseThreads](QPromise<ScanResult> &promise) {
+         parseThreads, scanOptions](QPromise<GalleryScanResult> &promise) {
             const auto candidate = isGlobalMode ? ModelImageMatcher::ModelUsageCandidate{}
-                                               : ModelImageMatcher::buildCandidate(modelInput);
+                                               : ModelImageMatcher::buildCandidate(modelInput, matchMode != 0);
             const ModelImageMatcher::MatchOptions options{matchMode, comfyModelNameFallback};
             QList<UserImageInfo> results;
             QMap<QString, UserImageInfo> newCacheUpdates;
@@ -703,11 +720,28 @@ void UserGalleryPage::startScan(const QStringList &validGalleryPaths,
                 return a.path < b.path;
             });
 
-            promise.addResult(ScanResult{std::move(results), std::move(newCacheUpdates)});
+            GalleryScanResult scan;
+            scan.rows.reserve(results.size());
+            for (auto &info : results) {
+                if (promise.isCanceled()) return;
+                const bool nsfw = GalleryMetadata::matchesPositivePromptNsfwRules(
+                    info.prompt, info.cleanTags, scanOptions.nsfwRules, scanOptions.ruleMatch);
+                auto &row = scan.rows.emplaceBack();
+                if (nsfw && scanOptions.filterNsfw && scanOptions.nsfwMode == 0) {
+                    row.positiveKeys = TagUtils::normalizedGalleryTagKeys(info.cleanTags);
+                    row.negativeKeys = TagUtils::normalizedGalleryTagKeys(info.negativeCleanTags);
+                } else {
+                    scan.tags.add(info.cleanTags, info.negativeCleanTags, &row.positiveKeys, &row.negativeKeys);
+                }
+                row.nsfw = nsfw;
+                row.info = std::move(info);
+            }
+            scan.updates = std::move(newCacheUpdates);
+            promise.addResult(std::move(scan));
         });
     m_scanFuture = future;
 
-    auto *watcher = new QFutureWatcher<QPair<QList<UserImageInfo>, QMap<QString, UserImageInfo>>>(this);
+    auto *watcher = new QFutureWatcher<GalleryScanResult>(this);
 
     auto *scanProgressTimer = new QTimer(this);
     connect(scanProgressTimer, &QTimer::timeout, this,
@@ -718,14 +752,14 @@ void UserGalleryPage::startScan(const QStringList &validGalleryPaths,
         if (scanned < lastShown + 50) return;
         lastShown = (scanned / 50) * 50;
         const int matched = matchedCount->load(std::memory_order_relaxed);
-        emit statusMessage(AppText::tr("%1... 已扫描 %2 张，匹配 %3 张")
+        ui->lblGalleryScanProgress->setText(AppText::tr("%1... 已扫描 %2 张，匹配 %3 张")
                                .arg(scanPrefix)
                                .arg(scanned)
                                .arg(matched));
     });
     scanProgressTimer->start(200);
 
-    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, scanProgressTimer, scanGeneration]() {
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, scanProgressTimer, scanGeneration, scanOptions]() {
         if (scanProgressTimer) {
             scanProgressTimer->stop();
             scanProgressTimer->deleteLater();
@@ -735,21 +769,28 @@ void UserGalleryPage::startScan(const QStringList &validGalleryPaths,
             return;
         }
 
-        auto resultPair = watcher->future().takeResult();
+        auto result = watcher->future().takeResult();
         m_scanFuture = QFuture<void>();
-        const auto &newUpdates = resultPair.second;
+        const auto &newUpdates = result.updates;
 
         if (!newUpdates.isEmpty()) {
             emit cacheEntriesParsed(newUpdates);
         }
 
-        auto pendingResults = QSharedPointer<QList<UserImageInfo>>::create(std::move(resultPair.first));
+        auto pendingResults = QSharedPointer<QList<PreparedGalleryImage>>::create(std::move(result.rows));
         auto nextResultIndex = QSharedPointer<int>::create(0);
         const int resultCount = pendingResults->size();
+        const bool hide = m_options.filterNsfw && m_options.nsfwMode == 0;
+        if (hide == (scanOptions.filterNsfw && scanOptions.nsfwMode == 0) &&
+            (!hide || (m_options.nsfwRules == scanOptions.nsfwRules && m_options.ruleMatch == scanOptions.ruleMatch))) {
+            m_galleryTags = std::move(result.tags);
+            m_indexedRows = resultCount;
+            refreshTagFlowStats(false);
+        }
         auto *batchTimer = new QTimer(this);
         batchTimer->setInterval(0);
         connect(batchTimer, &QTimer::timeout, this,
-                [this, pendingResults, nextResultIndex, batchTimer, scanGeneration, resultCount]() {
+                [this, pendingResults, nextResultIndex, batchTimer, scanGeneration, resultCount, scanOptions]() {
             if (scanGeneration != m_generation || m_isShuttingDown) {
                 batchTimer->stop();
                 batchTimer->deleteLater();
@@ -757,10 +798,18 @@ void UserGalleryPage::startScan(const QStringList &validGalleryPaths,
             }
 
             constexpr int batchSize = 100;
-            const int end = qMin(*nextResultIndex + batchSize, resultCount);
+            const int start = *nextResultIndex;
+            const int end = qMin(start + batchSize, resultCount);
+            const auto loras = normalizedLoras(m_extraLoraFilters);
+            const bool negative = ui->chkUserTagIncludeNegative->isChecked();
+            const bool sameRules = m_options.ruleMatch == scanOptions.ruleMatch && m_options.nsfwRules == scanOptions.nsfwRules;
+            QElapsedTimer slice;
+            slice.start();
             ui->listUserImages->setUpdatesEnabled(false);
             for (; *nextResultIndex < end; ++(*nextResultIndex)) {
-                const UserImageInfo &info = pendingResults->at(*nextResultIndex);
+                if (*nextResultIndex != start && slice.elapsed() >= 6) break;
+                const auto &row = pendingResults->at(*nextResultIndex);
+                const auto &info = row.info;
                 auto *item = new QListWidgetItem();
                 item->setData(ROLE_USER_IMAGE_PATH, info.path);
                 item->setData(ROLE_USER_IMAGE_PROMPT, info.prompt);
@@ -769,25 +818,30 @@ void UserGalleryPage::startScan(const QStringList &validGalleryPaths,
                 item->setData(ROLE_USER_IMAGE_TAGS, info.cleanTags);
                 item->setData(ROLE_USER_IMAGE_NEG_TAGS, info.negativeCleanTags);
                 item->setData(ROLE_USER_IMAGE_TAG_KEYS,
-                              TagUtils::normalizedGalleryTagKeys(info.cleanTags));
+                              row.positiveKeys);
                 item->setData(ROLE_USER_IMAGE_NEG_KEYS,
-                              TagUtils::normalizedGalleryTagKeys(info.negativeCleanTags));
-                const bool isNsfw = isImageNsfw(info.prompt, info.cleanTags);
+                              row.negativeKeys);
+                const bool isNsfw = sameRules ? row.nsfw : isImageNsfw(info.prompt, info.cleanTags);
                 item->setData(ROLE_USER_IMAGE_NSFW, isNsfw);
-                if (m_options.filterNsfw && m_options.nsfwMode == 0 && isNsfw) {
-                    item->setHidden(true);
-                }
                 item->setIcon(m_placeholderIcon);
                 item->setData(ROLE_PREVIEW_PLACEHOLDER, true);
                 ui->listUserImages->addItem(item);
+                if ((m_options.filterNsfw && m_options.nsfwMode == 0 && isNsfw) ||
+                    !matchesTagKeys(m_selectedTagKeys, row.positiveKeys, negative ? row.negativeKeys : QStringList{}) ||
+                    !matchesLoras(info, loras)) {
+                    item->setHidden(true);
+                } else {
+                    m_visibleRows.append(ui->listUserImages->count() - 1);
+                }
                 if (!info.path.isEmpty()) {
                     m_itemByPath.insert(info.path, item);
                 }
             }
             ui->listUserImages->setUpdatesEnabled(true);
+            if (start == 0) scheduleVisibleThumbLoad();
 
             if (*nextResultIndex < resultCount) {
-                emit statusMessage(AppText::tr("正在显示扫描结果... %1/%2")
+                ui->lblGalleryScanProgress->setText(AppText::tr("正在显示扫描结果... %1/%2")
                                        .arg(*nextResultIndex)
                                        .arg(resultCount));
                 return;
@@ -798,7 +852,10 @@ void UserGalleryPage::startScan(const QStringList &validGalleryPaths,
             ui->listUserImages->doItemsLayout();
             ui->listUserImages->viewport()->update();
             scheduleVisibleThumbLoad();
-            refreshTagFlowStats();
+            if (m_indexedRows != resultCount || ui->chkUserTagCurrentImageOnly->isChecked()) refreshTagFlowStats(false);
+            const auto selected = m_tagFlowWidget->getSelectedTags();
+            if (!selected.isEmpty() || !m_extraLoraFilters.isEmpty()) applyTagFilter(selected);
+            ui->lblGalleryScanProgress->hide();
             emit statusMessage(AppText::tr("扫描完成，共 %1 张").arg(resultCount), 3000);
         });
         batchTimer->start();
@@ -808,83 +865,49 @@ void UserGalleryPage::startScan(const QStringList &validGalleryPaths,
     watcher->setFuture(future);
 }
 
+QStringList UserGalleryPage::currentTagOrder() const
+{
+    auto *item = ui->listUserImages->currentItem();
+    if (!item) return {};
+    QStringList order = item->data(ROLE_USER_IMAGE_TAGS).toStringList();
+    if (ui->chkUserTagIncludeNegative->isChecked()) order += item->data(ROLE_USER_IMAGE_NEG_TAGS).toStringList();
+    return order;
+}
+
 void UserGalleryPage::refreshTagFlowStats(bool applyGalleryFilter, bool resetGalleryScrollToTop)
 {
-    QHash<QString, int> tagCountsByKey;
-    QHash<QString, QString> tagDisplayText;
-    QSet<QString> positiveTagKeys;
-    QSet<QString> negativeTagKeys;
-    QSet<QString> perImageTagKeys;
-    const bool currentOnly = ui->chkUserTagCurrentImageOnly && ui->chkUserTagCurrentImageOnly->isChecked();
-    const bool includeNegative = ui->chkUserTagIncludeNegative && ui->chkUserTagIncludeNegative->isChecked();
-    const bool hideNsfwItems = m_options.filterNsfw && m_options.nsfwMode == 0;
-
-    auto addTagsFromItem = [&](QListWidgetItem *item) {
-        if (!item) return;
-        if (hideNsfwItems && item->data(ROLE_USER_IMAGE_NSFW).toBool()) return;
-        perImageTagKeys.clear();
-        const QStringList positiveTags = item->data(ROLE_USER_IMAGE_TAGS).toStringList();
-        for (const QString &tag : positiveTags) {
-            if (tag.compare("BREAK", Qt::CaseInsensitive) == 0) continue;
-            const QString key = TagUtils::normalizedGalleryTagKey(tag);
-            if (key.isEmpty()) continue;
-            perImageTagKeys.insert(key);
-            positiveTagKeys.insert(key);
-            if (!tagDisplayText.contains(key)) tagDisplayText.insert(key, tag);
-        }
-        if (includeNegative) {
-            const QStringList negativeTags = item->data(ROLE_USER_IMAGE_NEG_TAGS).toStringList();
-            for (const QString &tag : negativeTags) {
-                if (tag.compare("BREAK", Qt::CaseInsensitive) == 0) continue;
-                const QString key = TagUtils::normalizedGalleryTagKey(tag);
-                if (key.isEmpty()) continue;
-                perImageTagKeys.insert(key);
-                negativeTagKeys.insert(key);
-                if (!tagDisplayText.contains(key)) tagDisplayText.insert(key, tag);
-            }
-        }
-        for (const QString &key : std::as_const(perImageTagKeys)) {
-            tagCountsByKey[key]++;
-        }
+    const bool currentOnly = ui->chkUserTagCurrentImageOnly->isChecked();
+    const bool includeNegative = ui->chkUserTagIncludeNegative->isChecked();
+    const bool hide = m_options.filterNsfw && m_options.nsfwMode == 0;
+    auto collect = [hide](GalleryTagIndex &index, QListWidgetItem *item) {
+        if (!item || (hide && item->data(ROLE_USER_IMAGE_NSFW).toBool())) return;
+        index.add(item->data(ROLE_USER_IMAGE_TAGS).toStringList(), item->data(ROLE_USER_IMAGE_NEG_TAGS).toStringList());
     };
 
+    GalleryTagIndex single;
     if (currentOnly) {
-        addTagsFromItem(ui->listUserImages->currentItem());
-    } else {
-        const int count = ui->listUserImages->count();
-        tagCountsByKey.reserve(qMin(count * 4, 16384));
-        tagDisplayText.reserve(qMin(count * 4, 16384));
-        for (int i = 0; i < count; ++i) {
-            addTagsFromItem(ui->listUserImages->item(i));
+        collect(single, ui->listUserImages->currentItem());
+    } else if (m_indexedRows < imageCount()) {
+        // The hide rules may have changed while a scan was in flight.
+        m_galleryTags.entries.clear();
+        for (int i = 0; i < imageCount(); ++i) collect(m_galleryTags, ui->listUserImages->item(i));
+        m_indexedRows = imageCount();
+    }
+    const auto &index = currentOnly ? single : m_galleryTags;
+    QHash<QString, int> counts;
+    counts.reserve(index.entries.size());
+    QHash<QString, TagFlowWidget::VisualRole> roles;
+    for (const auto &entry : index.entries) {
+        if (includeNegative) {
+            counts.insert(entry.firstEither, entry.either);
+            if (!entry.positive) roles.insert(entry.firstEither, TagFlowWidget::VisualNegative);
+        } else if (entry.positive) {
+            counts.insert(entry.firstPositive, entry.positive);
         }
     }
-
-    QMap<QString, int> tagCounts;
-    for (auto it = tagCountsByKey.cbegin(); it != tagCountsByKey.cend(); ++it) {
-        tagCounts.insert(tagDisplayText.value(it.key(), it.key()), it.value());
-    }
-    m_tagFlowWidget->setData(tagCounts);
-
-    QHash<QString, TagFlowWidget::VisualRole> visualRoles;
-    if (includeNegative) {
-        for (const QString &key : std::as_const(negativeTagKeys)) {
-            if (!positiveTagKeys.contains(key)) {
-                visualRoles.insert(tagDisplayText.value(key, key), TagFlowWidget::VisualNegative);
-            }
-        }
-    }
-    m_tagFlowWidget->setTagVisualRoles(visualRoles);
-
-    QStringList promptOrder;
-    if (QListWidgetItem *cur = ui->listUserImages->currentItem()) {
-        promptOrder = cur->data(ROLE_USER_IMAGE_TAGS).toStringList();
-        if (includeNegative) promptOrder += cur->data(ROLE_USER_IMAGE_NEG_TAGS).toStringList();
-    }
-    m_tagFlowWidget->setGivenOrder(promptOrder);
-
-    if (applyGalleryFilter) {
-        applyTagFilter(m_tagFlowWidget->getSelectedTags(), resetGalleryScrollToTop);
-    }
+    m_tagFlowWidget->setData(counts, currentTagOrder());
+    m_tagFlowWidget->setTagVisualRoles(roles);
+    if (applyGalleryFilter) applyTagFilter(m_tagFlowWidget->getSelectedTags(), resetGalleryScrollToTop);
 }
 
 void UserGalleryPage::onUserImageClicked(QListWidgetItem *item)
@@ -942,9 +965,10 @@ void UserGalleryPage::onUserImageClicked(QListWidgetItem *item)
 
     emit imageSelected(path);
 
-    const bool promptOrderSort = ui->comboUserTagSortMode && ui->comboUserTagSortMode->currentIndex() == 2;
-    if ((ui->chkUserTagCurrentImageOnly && ui->chkUserTagCurrentImageOnly->isChecked()) || promptOrderSort) {
+    if (ui->chkUserTagCurrentImageOnly->isChecked()) {
         refreshTagFlowStats(false);
+    } else {
+        m_tagFlowWidget->setGivenOrder(currentTagOrder());
     }
 }
 
@@ -1305,6 +1329,7 @@ void UserGalleryPage::onTagFilterChanged(const QSet<QString> &selectedTags)
 void UserGalleryPage::filterBySingleTagOrLora(const QString &tagOrLora, bool isLora)
 {
     if (!m_tagFlowWidget) return;
+    const QSignalBlocker blocker(m_tagFlowWidget);
     if (isLora) {
         m_extraLoraFilters = {tagOrLora};
         if (ui->editUserTagSearch) {
@@ -1331,6 +1356,7 @@ void UserGalleryPage::filterBySingleTagOrLora(const QString &tagOrLora, bool isL
 void UserGalleryPage::filterByMultiTagsAndLoras(const QStringList &tags, const QStringList &loras)
 {
     if (!m_tagFlowWidget) return;
+    const QSignalBlocker blocker(m_tagFlowWidget);
     m_extraLoraFilters = loras;
     if (ui->editUserTagSearch) {
         const QSignalBlocker blocker(ui->editUserTagSearch);
@@ -1362,19 +1388,13 @@ void UserGalleryPage::applyTagFilter(const QSet<QString> &selectedTags, bool res
                                     ? ui->listUserImages->currentItem()->data(ROLE_USER_IMAGE_PATH).toString()
                                     : QString();
 
-    QSet<QString> selectedTagKeys;
+    m_selectedTagKeys.clear();
     for (const QString &tag : selectedTags) {
         const QString key = TagUtils::normalizedGalleryTagKey(tag);
-        if (!key.isEmpty()) selectedTagKeys.insert(key);
+        if (!key.isEmpty()) m_selectedTagKeys.insert(key);
     }
 
-    QStringList normalizedLoraFilters;
-    for (const QString &l : m_extraLoraFilters) {
-        const QString clean = GalleryMetadata::cleanModelOrLoraBaseName(l).toLower();
-        if (!clean.isEmpty() && !normalizedLoraFilters.contains(clean)) {
-            normalizedLoraFilters.append(clean);
-        }
-    }
+    const QStringList normalizedLoraFilters = normalizedLoras(m_extraLoraFilters);
 
     struct FilteredGalleryItem {
         QListWidgetItem *item = nullptr;
@@ -1403,16 +1423,7 @@ void UserGalleryPage::applyTagFilter(const QSet<QString> &selectedTags, bool res
         if (m_options.filterNsfw && m_options.nsfwMode == 0 && item->data(ROLE_USER_IMAGE_NSFW).toBool()) {
             match = false;
         }
-        for (const QString &selTag : selectedTagKeys) {
-            if (!match) break;
-            const bool tagFound = std::binary_search(positiveTagKeys.cbegin(), positiveTagKeys.cend(), selTag)
-                                  || (includeNegative
-                                      && std::binary_search(negativeTagKeys.cbegin(), negativeTagKeys.cend(), selTag));
-            if (!tagFound) {
-                match = false;
-                break;
-            }
-        }
+        match = match && matchesTagKeys(m_selectedTagKeys, positiveTagKeys, negativeTagKeys);
 
         if (match && !normalizedLoraFilters.isEmpty()) {
             const QString imgPath = item->data(ROLE_USER_IMAGE_PATH).toString();
@@ -1424,17 +1435,7 @@ void UserGalleryPage::applyTagFilter(const QSet<QString> &selectedTags, bool res
                 info.parameters = item->data(ROLE_USER_IMAGE_PARAMS).toString();
                 GalleryMetadata::populateParsedModelFields(info);
             }
-            QSet<QString> imageLoras;
-            for (const ParsedLoraEntry &entry : info.parsedLoras) {
-                const QString clean = GalleryMetadata::cleanModelOrLoraBaseName(entry.name).toLower();
-                if (!clean.isEmpty()) imageLoras.insert(clean);
-            }
-            for (const QString &reqLora : normalizedLoraFilters) {
-                if (!imageLoras.contains(reqLora)) {
-                    match = false;
-                    break;
-                }
-            }
+            match = matchesLoras(info, normalizedLoraFilters);
         }
 
         if (match) visibleCount++;
@@ -1443,8 +1444,13 @@ void UserGalleryPage::applyTagFilter(const QSet<QString> &selectedTags, bool res
 
     ui->listUserImages->setUpdatesEnabled(false);
     QListWidgetItem *restoredCurrentItem = nullptr;
+    m_visibleRows.clear();
+    m_visibleRows.reserve(visibleCount);
+    int row = -1;
     for (const FilteredGalleryItem &entry : std::as_const(filteredItems)) {
+        ++row;
         if (!entry.item) continue;
+        if (entry.visible) m_visibleRows.append(row);
         const bool shouldHide = !entry.visible;
         if (entry.item->isHidden() != shouldHide) {
             entry.item->setHidden(shouldHide);
