@@ -1370,17 +1370,20 @@ UsageAnalysisWidget::~UsageAnalysisWidget()
 
 void UsageAnalysisWidget::setAnalysisProgress(int done, int total)
 {
-    const QString text = AppText::tr("正在加载模型与图库记录：%1 / %2").arg(done).arg(total);
+    setAnalysisLoadingText(AppText::tr("正在加载模型与图库记录：%1 / %2").arg(done).arg(total));
+}
+
+void UsageAnalysisWidget::setAnalysisLoadingText(const QString &text)
+{
     for (auto *label : {ui->lblAnalysisLoading, ui->lblSpaceLoading, ui->lblGraphDataLoading}) {
         label->setText(text);
-        label->show();
+        label->setVisible(!text.isEmpty());
     }
 }
 
 void UsageAnalysisWidget::setAnalysisData(const UsageAnalysisData &data)
 {
-    for (auto *label : {ui->lblAnalysisLoading, ui->lblSpaceLoading, ui->lblGraphDataLoading})
-        label->hide();
+    setAnalysisLoadingText({});
     analysisData = data;
     m_parsedGraphImages.clear();
     m_parsedGraphImagesReady = false;
@@ -1447,11 +1450,24 @@ void UsageAnalysisWidget::refreshSummary()
     ui->lblSummaryUnused->setText(QString::number(qMax(0, analysisData.models.size() - used)));
 }
 
+static void setCountShare(QTableWidget *table, int row, int column, int count, qint64 total)
+{
+    table->setItem(row, column, new NumericTableItem(count));
+    auto *bar = new QProgressBar(table);
+    const int tenths = total > 0 ? qRound(1000.0 * count / total) : 0;
+    bar->setRange(0, 1000);
+    bar->setValue(tenths);
+    bar->setFormat(QString::number(tenths / 10.0, 'f', 1) + QLatin1Char('%'));
+    table->setCellWidget(row, column, bar);
+}
+
 void UsageAnalysisWidget::refreshTopModels()
 {
     QVector<const UsageAnalysisModel *> usedModels;
-    for (const UsageAnalysisModel &model : analysisData.models) {
+    qint64 totalUsage = 0;
+    for (const UsageAnalysisModel &model : std::as_const(analysisData.models)) {
         if (model.usageCount > 0) usedModels.append(&model);
+        totalUsage += model.usageCount;
     }
 
     std::partial_sort(usedModels.begin(), usedModels.begin() + qMin(20, usedModels.size()), usedModels.end(), [](const auto *a, const auto *b) {
@@ -1465,22 +1481,12 @@ void UsageAnalysisWidget::refreshTopModels()
     ui->tableTopUsed->setColumnCount(4);
     ui->tableTopUsed->setHorizontalHeaderLabels({AppText::tr("模型"), AppText::tr("类别"), AppText::tr("数量"), AppText::tr("占比")});
     ui->tableTopUsed->setRowCount(usedModels.size());
-    int maxUsage = 1;
-    for (const UsageAnalysisModel *model : std::as_const(usedModels))
-        maxUsage = qMax(maxUsage, model->usageCount);
     for (int row = 0; row < usedModels.size(); ++row) {
         const UsageAnalysisModel &model = *usedModels.at(row);
         ui->tableTopUsed->setItem(row, 0, new QTableWidgetItem(model.displayName));
         ui->tableTopUsed->setItem(row, 1, new QTableWidgetItem(normalizeCategory(model.modelType, model.rootName)));
         ui->tableTopUsed->setItem(row, 2, new NumericTableItem(model.usageCount));
-        auto *ratioItem = new NumericTableItem(model.usageCount);
-        ui->tableTopUsed->setItem(row, 3, ratioItem);
-        auto *bar = new QProgressBar(ui->tableTopUsed);
-        bar->setRange(0, maxUsage);
-        bar->setValue(model.usageCount);
-        bar->setTextVisible(true);
-        bar->setFormat(QString("%1%").arg(model.usageCount * 100 / maxUsage));
-        ui->tableTopUsed->setCellWidget(row, 3, bar);
+        setCountShare(ui->tableTopUsed, row, 3, model.usageCount, totalUsage);
     }
     ui->tableTopUsed->setSortingEnabled(true);
     ui->tableTopUsed->sortItems(2, Qt::DescendingOrder);
@@ -1489,15 +1495,17 @@ void UsageAnalysisWidget::refreshTopModels()
 void UsageAnalysisWidget::refreshTopTags()
 {
     QVector<QPair<QString, int>> tagRows;
+    qint64 total = 0;
     for (auto it = analysisData.positiveTagCounts.cbegin(); it != analysisData.positiveTagCounts.cend(); ++it) {
         tagRows.append(qMakePair(it.key(), it.value()));
+        total += it.value();
     }
     std::partial_sort(tagRows.begin(), tagRows.begin() + qMin(20, tagRows.size()), tagRows.end(), [](const auto &a, const auto &b) {
         if (a.second != b.second) return a.second > b.second;
         return QString::localeAwareCompare(a.first, b.first) < 0;
     });
     if (tagRows.size() > 20) tagRows.resize(20);
-    fillTopTable(ui->tableTopTags, tagRows, "Tag");
+    fillTopTable(ui->tableTopTags, tagRows, "Tag", total);
 }
 
 void UsageAnalysisWidget::refreshBaseModels()
@@ -1515,7 +1523,7 @@ void UsageAnalysisWidget::refreshBaseModels()
         if (a.second != b.second) return a.second > b.second;
         return QString::localeAwareCompare(a.first, b.first) < 0;
     });
-    fillTopTable(ui->tableBaseModels, baseRows, "底模");
+    fillTopTable(ui->tableBaseModels, baseRows, AppText::tr("底模"), analysisData.models.size());
 }
 
 void UsageAnalysisWidget::refreshDiskSpace()
@@ -1596,7 +1604,7 @@ void UsageAnalysisWidget::refreshDiskSpace()
     ui->tableLargestModels->horizontalHeader()->resizeSection(3, 110);
 }
 
-void UsageAnalysisWidget::fillTopTable(QTableWidget *table, const QVector<QPair<QString, int>> &rows, const QString &nameHeader)
+void UsageAnalysisWidget::fillTopTable(QTableWidget *table, const QVector<QPair<QString, int>> &rows, const QString &nameHeader, qint64 total)
 {
     table->setSortingEnabled(false);
     table->clear();
@@ -1604,20 +1612,11 @@ void UsageAnalysisWidget::fillTopTable(QTableWidget *table, const QVector<QPair<
     table->setHorizontalHeaderLabels({nameHeader, AppText::tr("数量"), AppText::tr("占比")});
     table->setRowCount(rows.size());
 
-    int maxValue = 1;
-    for (const auto &row : rows) maxValue = qMax(maxValue, row.second);
-
     for (int row = 0; row < rows.size(); ++row) {
         table->setItem(row, 0, new QTableWidgetItem(rows[row].first));
         table->setItem(row, 1, new NumericTableItem(rows[row].second));
 
-        table->setItem(row, 2, new NumericTableItem(rows[row].second));
-        QProgressBar *bar = new QProgressBar(table);
-        bar->setRange(0, maxValue);
-        bar->setValue(rows[row].second);
-        bar->setTextVisible(true);
-        bar->setFormat(QString("%1%").arg(rows[row].second * 100 / maxValue));
-        table->setCellWidget(row, 2, bar);
+        setCountShare(table, row, 2, rows[row].second, total);
     }
     table->setSortingEnabled(true);
 }

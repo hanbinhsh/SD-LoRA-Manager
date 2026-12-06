@@ -47,7 +47,7 @@
 #include "pages/aboutpage.h"
 #include "utils/appconfigstore.h"
 
-const QString CURRENT_VERSION = "1.6.5";
+const QString CURRENT_VERSION = "1.6.6";
 const QString GITHUB_REPO_API = "https://api.github.com/repos/hanbinhsh/SD-LoRA-Manager/releases/latest";
 
 const QString DEFAULT_FILTER_TAGS = "BREAK, ADDCOMM, ADDBASE, ADDCOL, ADDROW";
@@ -318,6 +318,7 @@ private:
     void executeFilter();
 
     int modelUsageStatsToken = 0;
+    bool modelUsageStatsPending = false;
     QFuture<void> modelUsageFuture;
     int modelScanToken = 0;
     bool modelScanRunning = false;

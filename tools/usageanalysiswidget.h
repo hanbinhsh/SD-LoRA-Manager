@@ -76,6 +76,7 @@ public:
 
     void setAnalysisData(const UsageAnalysisData &data);
     void setAnalysisProgress(int done, int total);
+    void setAnalysisLoadingText(const QString &text);
     void deferRefreshUntilShown() { m_refreshOnShow = true; }
     void setTranslationMap(const QHash<QString, QString> *map);
     void openTagModelGraph(int scope, const QString &focusQuery = QString());
@@ -133,7 +134,7 @@ private:
     PieChartWidget *categoryPie = nullptr;
     BarChartWidget *categoryBar = nullptr;
     bool modelMatchesSearch(const UsageAnalysisModel &model, const QString &query) const;
-    void fillTopTable(QTableWidget *table, const QVector<QPair<QString, int>> &rows, const QString &nameHeader);
+    void fillTopTable(QTableWidget *table, const QVector<QPair<QString, int>> &rows, const QString &nameHeader, qint64 total);
     static QString formatTime(qint64 msecs);
 };
 

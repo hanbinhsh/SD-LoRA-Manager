@@ -1072,6 +1072,8 @@ void MainWindow::scanModels(const QStringList &paths, std::function<void()> onCo
     loadTimer.start();
     modelScanRunning = true;
     ++modelUsageStatsToken;
+    modelUsageFuture.cancel();
+    refreshUsageAnalysisWidget();
 
     // 刷新前记录当前选中的模型路径，扫描完成后恢复列表与收藏树的选中高亮
     QString previousSelectedPath;
@@ -1808,6 +1810,13 @@ void MainWindow::refreshUsageAnalysisWidget()
     const int token = ++usageAnalysisRefreshToken;
     if (!usageAnalysisWidget->isVisible()) {
         usageAnalysisWidget->deferRefreshUntilShown();
+        return;
+    }
+    // The sidebar is empty during a scan and usage roles are assigned only
+    // after gallery matching finishes. Keep the last complete snapshot until then.
+    if (modelScanRunning || userGalleryCacheLoading || modelUsageStatsPending) {
+        usageAnalysisWidget->setAnalysisLoadingText(modelScanRunning ? AppText::tr("正在扫描模型...")
+            : userGalleryCacheLoading ? AppText::tr("正在读取图库缓存…") : AppText::tr("等待模型库数据。"));
         return;
     }
 
@@ -3681,6 +3690,7 @@ void MainWindow::refreshModelUsageStatsAsync()
 
     using Stats = QList<ModelImageMatcher::ModelUsageStatResult>;
     auto applyStats = [this](const Stats &stats) {
+        modelUsageStatsPending = false;
         QHash<QString, ModelImageMatcher::ModelUsageStatResult> byPath;
         byPath.reserve(stats.size());
         for (const auto &stat : stats) byPath.insert(stat.filePath, stat);
@@ -3728,7 +3738,13 @@ void MainWindow::refreshModelUsageStatsAsync()
         }
     }
 
-    if (models.isEmpty()) return;
+    if (models.isEmpty()) {
+        applyStats({});
+        return;
+    }
+
+    modelUsageStatsPending = true;
+    refreshUsageAnalysisWidget();
 
     const QMap<QString, UserImageInfo> cacheCopy = imageCache;
     const int matchMode = optUserGalleryMatchMode;
@@ -5833,7 +5849,7 @@ bool MainWindow::editLoraPaths(bool rescanAfter)
     saveGlobalConfig();
 
     const QStringList activeLoraPaths = PathUtils::collectEnabledPaths(loraPaths, disabledLoraPaths);
-    if (rescanAfter && !activeLoraPaths.isEmpty()) {
+    if (rescanAfter) {
         scanModels(activeLoraPaths);
     }
     return true;
@@ -6143,6 +6159,7 @@ void MainWindow::resumePendingUserGalleryScan()
 
 void MainWindow::loadUserGalleryCache() {
     userGalleryCacheLoading = true;
+    refreshUsageAnalysisWidget();
     const int token = ++userGalleryCacheLoadToken;
     const QString cachePath = qApp->applicationDirPath() + "/config/user_gallery_cache.json";
     const bool splitOnNewline = optSplitOnNewline;

@@ -1,7 +1,11 @@
 #include "tools/usageanalysiswidget.h"
 
 #include <QApplication>
+#include <QComboBox>
+#include <QLabel>
 #include <QLineEdit>
+#include <QProgressBar>
+#include <QScrollArea>
 #include <QTableWidget>
 #include <QTabWidget>
 
@@ -15,7 +19,12 @@ int main(int argc, char **argv)
     auto *disk = widget.findChild<QTableWidget *>("tableLargestModels");
     auto *tags = widget.findChild<QTableWidget *>("tableTopTags");
     auto *search = widget.findChild<QLineEdit *>("editSearchModels");
-    if (!(outer && inner && all && disk && tags && search)) return 1;
+    auto *used = widget.findChild<QTableWidget *>("tableTopUsed");
+    auto *scope = widget.findChild<QComboBox *>("comboSpaceScope");
+    auto *space = widget.findChild<QScrollArea *>("scrollSpace");
+    auto *loading = widget.findChild<QLabel *>("lblSpaceLoading");
+    if (!(outer && inner && all && disk && tags && search && used && scope && space && loading)) return 1;
+    widget.resize(900, 540);
     UsageAnalysisData data;
     for (int i = 0; i < 100; ++i) {
         UsageAnalysisModel model;
@@ -33,6 +42,9 @@ int main(int argc, char **argv)
     widget.deferRefreshUntilShown();
     widget.show();
     if (refreshes != 1 || all->rowCount() || tags->rowCount() || disk->rowCount()) return 2;
+    auto *share = qobject_cast<QProgressBar *>(used->cellWidget(0, 3));
+    // The top model has 100 of 5050 uses, not 100% of the library.
+    if (!share || share->value() != 20 || used->rowCount() != 20) return 11;
     inner->setCurrentWidget(widget.findChild<QWidget *>("tabTopTags"));
     if (tags->rowCount() != 20) return 3;
     inner->setCurrentWidget(widget.findChild<QWidget *>("tabAllModels"));
@@ -48,6 +60,17 @@ int main(int argc, char **argv)
     if (visible != 1 || disk->rowCount()) return 6;
     outer->setCurrentWidget(widget.findChild<QWidget *>("tabDiskSpace"));
     if (disk->rowCount() != 50 || disk->item(0, 0)->text() != "model_99") return 7;
+    widget.setAnalysisLoadingText("waiting");
+    QApplication::processEvents();
+    space->ensureWidgetVisible(disk);
+    if (!loading->isVisible() || disk->rowCount() != 50 || disk->viewport()->height() < disk->rowHeight(0) * 3) return 12;
+    scope->setCurrentIndex(scope->findData(1));
+    if (disk->rowCount() != 0) return 13;
+    data.models[7].sidecarBytes = 999;
+    widget.setAnalysisData(data);
+    if (!loading->isHidden() || disk->rowCount() != 1 || disk->item(0, 0)->text() != "model_7") return 14;
+    scope->setCurrentIndex(scope->findData(0));
+    if (disk->rowCount() != 50 || disk->item(0, 0)->text() != "model_99") return 15;
     widget.hide();
     data.models.clear();
     widget.setAnalysisData(data);
@@ -55,5 +78,7 @@ int main(int argc, char **argv)
     widget.show();
     if (disk->rowCount() || refreshes != 1) return 9;
     outer->setCurrentWidget(widget.findChild<QWidget *>("tabAnalysis"));
-    return all->rowCount() == 0 ? 0 : 10;
+    if (all->rowCount() != 0) return 10;
+    inner->setCurrentWidget(widget.findChild<QWidget *>("tabTopTags"));
+    return tags->rowCount() == 20 ? 0 : 16; // Gallery-only library.
 }
