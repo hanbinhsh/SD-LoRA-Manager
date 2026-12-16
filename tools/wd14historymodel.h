@@ -1,24 +1,17 @@
 #ifndef WD14HISTORYMODEL_H
 #define WD14HISTORYMODEL_H
 
+#include "wd14tags.h"
+
 #include <QAbstractListModel>
 #include <QDateTime>
-#include <QHash>
-#include <QImage>
 #include <QJsonObject>
 #include <QSet>
 #include <QStyledItemDelegate>
 #include <QVector>
+#include <functional>
 
-struct Wd14TagScore
-{
-    QString tag;
-    QString category;
-    float confidence = 0.0f;
-    QString translation;
-    QString priority;
-    int usageCount = 0;
-};
+class Wd14Thumbnails;
 
 struct Wd14InferenceResult
 {
@@ -30,20 +23,6 @@ struct Wd14InferenceResult
     double elapsedSec = 0.0;
     quint64 totalMemory = 0;
     quint64 availableMemory = 0;
-};
-
-struct Wd14RenderSettings
-{
-    QString modelDir;
-    QString presetName;
-    double threshold = 0.35;
-    QString additionalTags;
-    QString excludeTags;
-    QString defaultExclude;
-    bool sortAlphabetically = false;
-    bool includeConfidence = false;
-    bool replaceUnderscore = true;
-    bool escapeBrackets = false;
 };
 
 struct Wd14HistoryEntry
@@ -58,7 +37,6 @@ struct Wd14HistoryEntry
 
 QJsonObject wd14HistoryEntryToJson(const Wd14HistoryEntry &entry);
 bool wd14HistoryEntryFromJson(const QJsonObject &object, Wd14HistoryEntry *entry);
-#include <functional>
 QVector<Wd14HistoryEntry> loadWd14HistoryFile(const QString &path,
                                             const std::function<void(qint64, qint64)> &progress = {});
 
@@ -69,8 +47,7 @@ class Wd14HistoryModel final : public QAbstractListModel
 public:
     enum Role {
         EntryIdRole = Qt::UserRole + 1,
-        ThumbnailRole,
-        MissingImageRole
+        ThumbnailRole
     };
 
     explicit Wd14HistoryModel(QObject *parent = nullptr);
@@ -88,17 +65,19 @@ public:
     void clear();
 
 private:
-    void rebuildVisibleRows();
-    void requestThumbnail(const QString &path) const;
-    bool matchesSearch(const Wd14HistoryEntry &entry) const;
+    void rebuildIndex();
+    void sortAndFilter();
+    void filterRows();
+    bool precedes(int left, int right) const;
+    bool matchesSearch(int row);
 
     QVector<Wd14HistoryEntry> m_entries;
+    QVector<int> m_sortedRows;
+    QVector<QString> m_searchKeys;
     QVector<int> m_visibleRows;
     QString m_searchText;
     bool m_newestFirst = true;
-    mutable QHash<QString, QImage> m_thumbnailCache;
-    mutable QStringList m_thumbnailLru;
-    mutable QSet<QString> m_pendingThumbnails;
+    Wd14Thumbnails *const m_thumbnails;
 };
 
 class Wd14HistoryDelegate final : public QStyledItemDelegate

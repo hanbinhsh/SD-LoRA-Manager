@@ -1,29 +1,34 @@
 #include "wd14batchmodel.h"
+#include "wd14thumbnails.h"
 
 #include "styleconstants.h"
 
 #include <QDir>
 #include <QDirIterator>
 #include <QFileInfo>
-#include <QFutureWatcher>
-#include <QImageReader>
 #include <QPainter>
-#include <QPainterPath>
-#include <QtConcurrent/QtConcurrent>
+#include <QSaveFile>
+#include <QTemporaryFile>
 
 #include <algorithm>
 
 namespace {
 
-bool isSupportedImage(const QString &path)
+bool isSupportedImage(const QFileInfo &file)
 {
-    const QString suffix = QFileInfo(path).suffix().toLower();
+    const QString suffix = file.suffix().toLower();
     return suffix == "png" || suffix == "jpg" || suffix == "jpeg" || suffix == "webp";
 }
 
 QString canonicalKey(const QString &path)
 {
-    return QDir::cleanPath(QFileInfo(path).absoluteFilePath()).toLower();
+    const QString local = QDir::fromNativeSeparators(path);
+    const QString absolute = QDir::isAbsolutePath(local) ? local : QFileInfo(local).absoluteFilePath();
+#ifdef Q_OS_WIN
+    return QDir::cleanPath(absolute).toLower();
+#else
+    return QDir::cleanPath(absolute);
+#endif
 }
 
 QString elided(const QFontMetrics &metrics, const QString &text, int width)
@@ -36,24 +41,26 @@ QString elided(const QFontMetrics &metrics, const QString &text, int width)
 QVector<Wd14BatchItem> scanWd14BatchFolder(const QString &folder, bool recursive, const std::function<void(int)> &progress)
 {
     QVector<Wd14BatchItem> items;
+    if (folder.trimmed().isEmpty()) return items;
+    QHash<QString, int> outputCounts;
     const QDirIterator::IteratorFlags flags = recursive
         ? QDirIterator::Subdirectories : QDirIterator::NoIteratorFlags;
     QDirIterator iterator(folder, QDir::Files | QDir::NoSymLinks, flags);
     while (iterator.hasNext()) {
-        const QString path = iterator.next();
-        if (!isSupportedImage(path)) continue;
+        const QFileInfo info = iterator.nextFileInfo();
+        if (!isSupportedImage(info)) continue;
         Wd14BatchItem item;
-        item.imagePath = QFileInfo(path).absoluteFilePath();
-        item.txtPath = QFileInfo(path).absolutePath() + '/' + QFileInfo(path).completeBaseName() + ".txt";
-        items.append(item);
+        item.imagePath = info.absoluteFilePath();
+        item.txtPath = info.absolutePath() + '/' + info.completeBaseName() + ".txt";
+        item.txtExists = QFileInfo::exists(item.txtPath);
+        ++outputCounts[canonicalKey(item.txtPath)];
+        items.append(std::move(item));
         if (progress) progress(items.size());
     }
     std::sort(items.begin(), items.end(), [](const Wd14BatchItem &a, const Wd14BatchItem &b) {
         return QString::localeAwareCompare(a.imagePath, b.imagePath) < 0;
     });
 
-    QHash<QString, int> outputCounts;
-    for (const Wd14BatchItem &item : std::as_const(items)) ++outputCounts[canonicalKey(item.txtPath)];
     for (Wd14BatchItem &item : items) {
         if (outputCounts.value(canonicalKey(item.txtPath)) > 1) {
             item.status = Wd14BatchStatus::Conflict;
@@ -61,6 +68,71 @@ QVector<Wd14BatchItem> scanWd14BatchFolder(const QString &folder, bool recursive
         }
     }
     return items;
+}
+
+Wd14BatchPlan prepareWd14Batch(const QVector<Wd14BatchItem> &items, const QString &manifestPath,
+                               bool skipExisting, bool retry, const std::function<bool(int)> &progress)
+{
+    Wd14BatchPlan plan;
+    QFile manifest(manifestPath);
+    if (!manifest.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
+        plan.error = manifest.errorString();
+        return plan;
+    }
+    for (int row = 0; row < items.size(); ++row) {
+        if (progress && !progress(row + 1)) return {};
+        const auto &item = items.at(row);
+        if (item.status == Wd14BatchStatus::Success || item.status == Wd14BatchStatus::Conflict) continue;
+        if (skipExisting && QFileInfo::exists(item.txtPath)) {
+            plan.skipped.append(row);
+            continue;
+        }
+        if (!retry && (item.status == Wd14BatchStatus::Failed || item.status == Wd14BatchStatus::Stopped)) continue;
+        const QByteArray line = item.imagePath.toUtf8() + '\n';
+        if (manifest.write(line) != line.size()) {
+            plan.error = manifest.errorString();
+            return plan;
+        }
+        plan.pending.append(row);
+    }
+    if (!manifest.flush()) plan.error = manifest.errorString();
+    return plan;
+}
+
+Wd14BatchStatus saveWd14Caption(const QString &path, const QString &caption, bool skipExisting, QString &error)
+{
+    error.clear();
+    const QByteArray bytes = caption.toUtf8() + '\n';
+    if (skipExisting) {
+        // Publish only a complete file. Unlike QSaveFile::commit, rename refuses to replace an existing TXT.
+        QTemporaryFile output(path + ".XXXXXX");
+        if (output.open() && output.write(bytes) == bytes.size() && output.flush() && output.rename(path)) {
+            output.setAutoRemove(false);
+            return Wd14BatchStatus::Success;
+        }
+        if (QFileInfo(path).isFile()) return Wd14BatchStatus::Skipped;
+        error = "无法写入 TXT: " + output.errorString();
+        return Wd14BatchStatus::Failed;
+    }
+    QSaveFile output(path);
+    if (!output.open(QIODevice::WriteOnly) || output.write(bytes) != bytes.size() || !output.commit()) {
+        error = "无法写入 TXT: " + output.errorString();
+        return Wd14BatchStatus::Failed;
+    }
+    return Wd14BatchStatus::Success;
+}
+
+void Wd14BatchCounts::add(Wd14BatchStatus status, int delta)
+{
+    switch (status) {
+    case Wd14BatchStatus::Waiting: waiting += delta; break;
+    case Wd14BatchStatus::Running: running += delta; break;
+    case Wd14BatchStatus::Success: success += delta; break;
+    case Wd14BatchStatus::Skipped:
+    case Wd14BatchStatus::Conflict: skipped += delta; break;
+    case Wd14BatchStatus::Failed: failed += delta; break;
+    case Wd14BatchStatus::Stopped: stopped += delta; break;
+    }
 }
 
 QString wd14BatchStatusText(Wd14BatchStatus status)
@@ -77,7 +149,10 @@ QString wd14BatchStatusText(Wd14BatchStatus status)
     return "未知";
 }
 
-Wd14BatchModel::Wd14BatchModel(QObject *parent) : QAbstractListModel(parent) {}
+Wd14BatchModel::Wd14BatchModel(QObject *parent)
+    : QAbstractListModel(parent), m_thumbnails(new Wd14Thumbnails(this, ThumbnailRole, 64))
+{
+}
 
 int Wd14BatchModel::rowCount(const QModelIndex &parent) const
 {
@@ -96,11 +171,7 @@ QVariant Wd14BatchModel::data(const QModelIndex &index, int role) const
         return QString("%1\n%2\n%3").arg(item->imagePath, item->txtPath,
             item->error.isEmpty() ? item->finalTags : item->error);
     }
-    if (role == ThumbnailRole) {
-        const auto it = m_thumbnailCache.constFind(item->imagePath);
-        if (it != m_thumbnailCache.cend()) return *it;
-        requestThumbnail(item->imagePath);
-    }
+    if (role == ThumbnailRole) return m_thumbnails->request(index, item->imagePath);
     return {};
 }
 
@@ -108,18 +179,21 @@ void Wd14BatchModel::setItems(QVector<Wd14BatchItem> items)
 {
     beginResetModel();
     m_items = std::move(items);
-    rebuildPathRows();
+    m_thumbnails->clear();
+    m_pathRows.clear();
+    m_pathRows.reserve(m_items.size());
+    m_counts = {};
+    for (int i = 0; i < m_items.size(); ++i) {
+        const auto &item = m_items.at(i);
+        m_pathRows.insert(canonicalKey(item.imagePath), i);
+        m_counts.add(item.status);
+    }
     endResetModel();
 }
 
 void Wd14BatchModel::clear()
 {
-    beginResetModel();
-    m_items.clear();
-    m_pathRows.clear();
-    m_thumbnailCache.clear();
-    m_thumbnailLru.clear();
-    endResetModel();
+    setItems({});
 }
 
 const Wd14BatchItem *Wd14BatchModel::itemAt(int row) const
@@ -127,7 +201,6 @@ const Wd14BatchItem *Wd14BatchModel::itemAt(int row) const
     return row >= 0 && row < m_items.size() ? &m_items.at(row) : nullptr;
 }
 
-QVector<Wd14BatchItem> &Wd14BatchModel::items() { return m_items; }
 const QVector<Wd14BatchItem> &Wd14BatchModel::items() const { return m_items; }
 
 int Wd14BatchModel::rowForPath(const QString &path) const
@@ -135,47 +208,74 @@ int Wd14BatchModel::rowForPath(const QString &path) const
     return m_pathRows.value(canonicalKey(path), -1);
 }
 
-void Wd14BatchModel::notifyRow(int row)
+void Wd14BatchModel::setResult(int row, Wd14BatchItem result)
 {
-    if (row >= 0 && row < m_items.size()) emit dataChanged(index(row), index(row));
+    if (!itemAt(row)) return;
+    auto &item = m_items[row];
+    m_counts.add(item.status, -1);
+    m_counts.add(result.status);
+    item = std::move(result);
+    emit dataChanged(index(row), index(row));
 }
 
 void Wd14BatchModel::notifyAll()
 {
+    m_counts = {};
+    for (const auto &item : std::as_const(m_items)) m_counts.add(item.status);
     if (!m_items.isEmpty()) emit dataChanged(index(0), index(m_items.size() - 1));
 }
 
-void Wd14BatchModel::rebuildPathRows()
+void Wd14BatchModel::applyExistingPolicy(bool skipExisting)
 {
-    m_pathRows.clear();
-    for (int i = 0; i < m_items.size(); ++i) m_pathRows.insert(canonicalKey(m_items.at(i).imagePath), i);
+    for (auto &item : m_items) {
+        if (item.status == Wd14BatchStatus::Conflict || item.status == Wd14BatchStatus::Success) continue;
+        if (skipExisting && item.txtExists) {
+            item.status = Wd14BatchStatus::Skipped;
+            item.error.clear();
+        } else if (item.status == Wd14BatchStatus::Skipped) {
+            item.status = Wd14BatchStatus::Waiting;
+        }
+    }
+    notifyAll();
 }
 
-void Wd14BatchModel::requestThumbnail(const QString &path) const
+void Wd14BatchModel::applyPlan(const Wd14BatchPlan &plan)
 {
-    if (path.isEmpty() || m_pendingThumbnails.contains(path)) return;
-    auto *self = const_cast<Wd14BatchModel *>(this);
-    m_pendingThumbnails.insert(path);
-    auto *watcher = new QFutureWatcher<QImage>(self);
-    connect(watcher, &QFutureWatcher<QImage>::finished, self, [self, watcher, path]() {
-        const QImage image = watcher->result();
-        watcher->deleteLater();
-        self->m_pendingThumbnails.remove(path);
-        self->m_thumbnailCache.insert(path, image);
-        self->m_thumbnailLru.removeAll(path);
-        self->m_thumbnailLru.append(path);
-        while (self->m_thumbnailLru.size() > 128)
-            self->m_thumbnailCache.remove(self->m_thumbnailLru.takeFirst());
-        const int row = self->rowForPath(path);
-        if (row >= 0) emit self->dataChanged(self->index(row), self->index(row), {ThumbnailRole});
-    });
-    watcher->setFuture(QtConcurrent::run([path]() {
-        QImageReader reader(path);
-        reader.setAutoTransform(true);
-        const QSize size = reader.size();
-        if (size.isValid()) reader.setScaledSize(size.scaled(64, 64, Qt::KeepAspectRatioByExpanding));
-        return reader.read();
-    }));
+    if (!plan.error.isEmpty()) return;
+    for (int row : plan.skipped) {
+        auto &item = m_items[row];
+        item.txtExists = true;
+        item.status = Wd14BatchStatus::Skipped;
+        item.error.clear();
+    }
+    for (int row : plan.pending) {
+        auto &item = m_items[row];
+        item.status = Wd14BatchStatus::Waiting;
+        item.error.clear();
+        item.finalTags.clear();
+        item.tagCount = 0;
+        item.elapsedSec = 0;
+    }
+    notifyAll();
+}
+
+void Wd14BatchModel::markRunning()
+{
+    for (auto &item : m_items) {
+        if (item.status == Wd14BatchStatus::Waiting) item.status = Wd14BatchStatus::Running;
+    }
+    notifyAll();
+}
+
+void Wd14BatchModel::finishPending(bool stopped, const QString &error)
+{
+    if (!m_counts.waiting && !m_counts.running) return;
+    for (auto &item : m_items) {
+        if (item.status != Wd14BatchStatus::Running && item.status != Wd14BatchStatus::Waiting) continue;
+        item.status = stopped ? Wd14BatchStatus::Stopped : Wd14BatchStatus::Failed;
+        if (!stopped) item.error = error;
+    }
+    notifyAll();
 }
 
 Wd14BatchDelegate::Wd14BatchDelegate(QObject *parent) : QStyledItemDelegate(parent) {}
@@ -198,21 +298,7 @@ void Wd14BatchDelegate::paint(QPainter *painter, const QStyleOptionViewItem &opt
     painter->drawRoundedRect(card, 7, 7);
 
     QRect thumb(card.left() + 9, card.top() + 8, 64, 64);
-    QPainterPath clip;
-    clip.addRoundedRect(thumb, 6, 6);
-    painter->save();
-    painter->setClipPath(clip);
-    painter->fillRect(thumb, AppStyle::color("inputBg"));
-    const QImage image = index.data(Wd14BatchModel::ThumbnailRole).value<QImage>();
-    if (!image.isNull()) {
-        const QImage scaled = image.scaled(thumb.size(), Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
-        const QPoint offset((scaled.width() - thumb.width()) / 2, (scaled.height() - thumb.height()) / 2);
-        painter->drawImage(thumb, scaled, QRect(offset, thumb.size()));
-    } else {
-        painter->setPen(AppStyle::color("placeholderText"));
-        painter->drawText(thumb, Qt::AlignCenter, "加载中");
-    }
-    painter->restore();
+    Wd14Thumbnails::paint(painter, thumb, index.data(Wd14BatchModel::ThumbnailRole));
 
     const int left = thumb.right() + 11;
     const int width = card.right() - left - 10;

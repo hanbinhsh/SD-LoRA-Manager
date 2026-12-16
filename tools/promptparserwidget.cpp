@@ -52,7 +52,8 @@
 #include <QSlider>
 #include <QStandardPaths>
 #include <QSaveFile>
-#include <QTemporaryFile>
+#include <QTemporaryDir>
+#include <QTimer>
 #include <QTableWidgetItem>
 #include <QTreeWidgetItem>
 #include <QTreeWidget>
@@ -138,26 +139,10 @@ QPair<quint64, quint64> systemMemorySnapshot()
     return {0, 0};
 }
 
-QString escapeParentheses(QString text)
-{
-    text.replace("(", "\\(");
-    text.replace(")", "\\)");
-    return text;
-}
-
 QString formatMemoryBytes(quint64 bytes)
 {
     if (bytes == 0) return "--";
     return QString::number(double(bytes) / (1024.0 * 1024.0 * 1024.0), 'f', 1) + " GB";
-}
-
-Wd14TagScore parseScoreObject(const QJsonObject &obj)
-{
-    Wd14TagScore score;
-    score.tag = obj.value("tag").toString();
-    score.category = obj.value("category").toString();
-    score.confidence = float(obj.value("confidence").toDouble());
-    return score;
 }
 
 struct Wd14TranslationInfo
@@ -166,15 +151,6 @@ struct Wd14TranslationInfo
     QString translation;
     QString priority;
 };
-
-QString normalizedWd14TagKey(QString tag)
-{
-    tag = TagUtils::cleanPromptTag(tag, false).toCaseFolded().trimmed();
-    tag.replace(' ', '_');
-    static const QRegularExpression separators("_+");
-    tag.replace(separators, "_");
-    return tag;
-}
 
 QString translationValueForTag(const QString &tag, const QHash<QString, QString> *translations)
 {
@@ -397,10 +373,12 @@ PromptParserWidget::PromptParserWidget(QWidget *parent)
 
     wd14Process = new QProcess(this);
     wd14Process->setProcessChannelMode(QProcess::SeparateChannels);
+    connect(wd14Process, &QProcess::stateChanged, this, [this](QProcess::ProcessState state) {
+        setWd14Running(state != QProcess::NotRunning);
+    });
     connect(wd14Process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
             this, [this](int exitCode, QProcess::ExitStatus exitStatus) {
         Q_UNUSED(exitStatus);
-        setWd14Running(false);
         const Wd14InferenceResult result = parseWd14ProcessOutput(
             wd14Process->readAllStandardOutput(),
             wd14Process->readAllStandardError(),
@@ -413,12 +391,12 @@ PromptParserWidget::PromptParserWidget(QWidget *parent)
             return;
         }
 
-        applyWd14Result(result, &m_activeWd14Settings);
+        applyWd14Result(result, m_activeWd14Settings);
         setWd14Status(AppText::tr("WD14 反推完成，共 %1 个标签。").arg(result.tags.size()));
         appendWd14History(result, m_activeWd14Settings);
     });
-    connect(wd14Process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError) {
-        setWd14Running(false);
+    connect(wd14Process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+        if (error != QProcess::FailedToStart) return;
         setWd14Status(AppText::tr("WD14 Python 进程启动失败: ") + wd14Process->errorString());
     });
 
@@ -430,43 +408,21 @@ PromptParserWidget::PromptParserWidget(QWidget *parent)
             this, [this](int exitCode, QProcess::ExitStatus) {
         processWd14BatchOutput();
         const QString stderrText = QString::fromUtf8(m_wd14BatchProcess->readAllStandardError()).trimmed();
-        for (Wd14BatchItem &item : m_wd14BatchModel->items()) {
-            if (item.status == Wd14BatchStatus::Running || item.status == Wd14BatchStatus::Waiting) {
-                item.status = m_wd14BatchStopRequested ? Wd14BatchStatus::Stopped : Wd14BatchStatus::Failed;
-                if (!m_wd14BatchStopRequested && item.error.isEmpty())
-                    item.error = stderrText.isEmpty() ? QString("批量进程异常结束 (exit %1)。").arg(exitCode) : stderrText.left(1000);
-            }
+        QString error = m_wd14BatchFatalError;
+        const auto &counts = m_wd14BatchModel->counts();
+        if (error.isEmpty() && (exitCode != 0 || counts.running || counts.waiting)) {
+            error = stderrText.isEmpty() ? AppText::tr("批量进程异常结束 (exit %1)。").arg(exitCode)
+                                         : stderrText.left(1000);
         }
-        m_wd14BatchModel->notifyAll();
-        setWd14BatchRunning(false);
-        updateWd14BatchCounts();
-        if (m_wd14BatchStopRequested) setWd14BatchStatus(AppText::tr("批量任务已停止，可继续失败/未完成项。"));
-        else if (!m_wd14BatchFatalError.isEmpty()) setWd14BatchStatus(m_wd14BatchFatalError);
-        else if (exitCode != 0 && !stderrText.isEmpty()) setWd14BatchStatus(stderrText.left(1000));
-        else if (exitCode != 0) setWd14BatchStatus(AppText::tr("批量进程异常结束 (exit %1)。").arg(exitCode));
-        else setWd14BatchStatus(AppText::tr("批量打标完成。"));
-        if (!m_wd14BatchManifestPath.isEmpty()) QFile::remove(m_wd14BatchManifestPath);
-        m_wd14BatchManifestPath.clear();
-        m_wd14BatchFatalError.clear();
-        m_wd14BatchStopRequested = false;
+        m_wd14BatchModel->finishPending(m_wd14BatchStopRequested, error);
+        finishWd14Batch(error.isEmpty() ? AppText::tr("批量打标完成。") : error);
     });
     connect(m_wd14BatchProcess, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+        // Crashes and user stops also emit finished; only a failed launch needs separate cleanup.
+        if (error != QProcess::FailedToStart) return;
         const QString message = "WD14 批量 Python 进程启动失败: " + m_wd14BatchProcess->errorString();
-        if (error == QProcess::FailedToStart) {
-            m_wd14BatchFatalError = message;
-            for (Wd14BatchItem &item : m_wd14BatchModel->items()) {
-                if (item.status == Wd14BatchStatus::Waiting || item.status == Wd14BatchStatus::Running) {
-                    item.status = Wd14BatchStatus::Failed;
-                    item.error = message;
-                }
-            }
-            m_wd14BatchModel->notifyAll();
-            if (!m_wd14BatchManifestPath.isEmpty()) QFile::remove(m_wd14BatchManifestPath);
-            m_wd14BatchManifestPath.clear();
-            updateWd14BatchCounts();
-        }
-        setWd14BatchRunning(false);
-        setWd14BatchStatus(message);
+        m_wd14BatchModel->finishPending(m_wd14BatchStopRequested, message);
+        finishWd14Batch(message);
     });
 
     connect(ui->btnWd14Run, &QPushButton::clicked, this, &PromptParserWidget::runWd14Tagger);
@@ -546,8 +502,12 @@ PromptParserWidget::PromptParserWidget(QWidget *parent)
     connect(ui->tabWd14Left, &QTabWidget::currentChanged, this, [this](int index) {
         if (ui->tabWd14Left->widget(index) == ui->tabWd14History) loadWd14History();
     });
-    connect(ui->editWd14HistorySearch, &QLineEdit::textChanged, this, [this](const QString &text) {
-        m_wd14HistoryModel->setSearchText(text);
+    auto *historySearch = new QTimer(this);
+    historySearch->setSingleShot(true);
+    historySearch->setInterval(120);
+    connect(ui->editWd14HistorySearch, &QLineEdit::textChanged, historySearch, [historySearch] { historySearch->start(); });
+    connect(historySearch, &QTimer::timeout, this, [this] {
+        m_wd14HistoryModel->setSearchText(ui->editWd14HistorySearch->text());
         updateWd14HistoryActions();
     });
     connect(ui->comboWd14HistorySort, &QComboBox::currentIndexChanged, this, [this](int index) {
@@ -605,7 +565,7 @@ PromptParserWidget::PromptParserWidget(QWidget *parent)
         if (ui->tabPromptParser->currentWidget() == ui->tabWd14Batch) updateWd14BatchSettingsSummary();
     });
     updateWd14BatchCaptionPreview();
-    setWd14BatchRunning(false);
+    updateWd14BatchControls();
     updateWd14BatchCounts();
     updateWd14BatchSelection();
 
@@ -621,6 +581,7 @@ PromptParserWidget::PromptParserWidget(QWidget *parent)
 
 PromptParserWidget::~PromptParserWidget()
 {
+    if (m_wd14BatchPreparation) m_wd14BatchPreparation->cancel();
     if (m_wd14BatchProcess && m_wd14BatchProcess->state() != QProcess::NotRunning) {
         m_wd14BatchProcess->kill();
         m_wd14BatchProcess->waitForFinished(1000);
@@ -1429,7 +1390,6 @@ void PromptParserWidget::updateWd14ThresholdFromSpin(double value)
 
 void PromptParserWidget::setWd14Running(bool running)
 {
-    ui->btnWd14Run->setEnabled(!running);
     ui->btnWd14BrowseModel->setEnabled(!running);
     ui->btnWd14BrowsePython->setEnabled(!running);
     ui->btnWd14BrowseScript->setEnabled(!running);
@@ -1439,26 +1399,13 @@ void PromptParserWidget::setWd14Running(bool running)
     ui->btnWd14DeletePreset->setEnabled(!running);
     ui->comboWd14Preset->setEnabled(!running);
     ui->lblWd14Image->setEnabled(!running);
-    if (m_wd14BatchModel) {
-        const bool batchIdle = m_wd14BatchProcess->state() == QProcess::NotRunning;
-        bool hasWaiting = false;
-        bool hasRetryable = false;
-        for (const Wd14BatchItem &item : m_wd14BatchModel->items()) {
-            hasWaiting = hasWaiting || item.status == Wd14BatchStatus::Waiting;
-            hasRetryable = hasRetryable || item.status == Wd14BatchStatus::Waiting
-                || item.status == Wd14BatchStatus::Failed
-                || item.status == Wd14BatchStatus::Stopped;
-        }
-        ui->btnWd14BatchStart->setEnabled(!running && batchIdle && hasWaiting);
-        ui->btnWd14BatchRetry->setEnabled(!running && batchIdle && hasRetryable);
-        ui->btnWd14BatchEditSettings->setEnabled(!running && batchIdle);
-    }
+    updateWd14BatchControls();
 }
 
 void PromptParserWidget::runWd14Tagger()
 {
     if (wd14Process->state() != QProcess::NotRunning) return;
-    if (m_wd14BatchProcess && m_wd14BatchProcess->state() != QProcess::NotRunning) {
+    if (m_wd14BatchDir) {
         setWd14Status(AppText::tr("批量 WD14 正在运行，请先停止或等待完成。"));
         return;
     }
@@ -1488,7 +1435,6 @@ void PromptParserWidget::runWd14Tagger()
 
     saveWd14Settings();
     m_activeWd14Settings = currentWd14Settings();
-    setWd14Running(true);
     setWd14Status(AppText::tr("WD14 Python 反推运行中..."));
     ui->lblWd14Elapsed->setText(AppText::tr("用时: 计算中..."));
     wd14Process->start(selectedPythonPath(), args);
@@ -1525,52 +1471,14 @@ Wd14InferenceResult PromptParserWidget::parseWd14ProcessOutput(const QByteArray 
     result.error = obj.value("error").toString();
     result.elapsedSec = obj.value("elapsed_sec").toDouble(0.0);
 
-    const QJsonArray ratings = obj.value("ratings").toArray();
-    for (const QJsonValue &value : ratings) {
-        const Wd14TagScore score = parseScoreObject(value.toObject());
-        if (!score.tag.isEmpty()) result.ratings.append(score);
-    }
-
-    const QJsonArray tags = obj.value("tags").toArray();
-    for (const QJsonValue &value : tags) {
-        const Wd14TagScore score = parseScoreObject(value.toObject());
-        if (!score.tag.isEmpty()) result.tags.append(score);
-    }
+    result.ratings = wd14ScoresFromJson(obj.value("ratings").toArray());
+    result.tags = wd14ScoresFromJson(obj.value("tags").toArray());
 
     if (!result.ok && result.error.isEmpty()) {
         result.error = QString::fromUtf8(stderrBytes).trimmed();
         if (result.error.isEmpty()) result.error = QString("WD14 Python 反推失败 (exit %1)。").arg(exitCode);
     }
     return result;
-}
-
-QStringList PromptParserWidget::splitWd14TagList(const QString &text) const
-{
-    QString normalized = text;
-    normalized.replace("\r\n", ",");
-    normalized.replace("\n", ",");
-    normalized.replace("\r", ",");
-    QStringList result;
-    const QStringList parts = normalized.split(",", Qt::SkipEmptyParts);
-    for (const QString &part : parts) {
-        const QString cleaned = part.trimmed();
-        if (!cleaned.isEmpty()) result.append(cleaned);
-    }
-    return result;
-}
-
-QString PromptParserWidget::formatWd14Tag(const QString &tag, const Wd14RenderSettings *settings) const
-{
-    QString formatted = tag.trimmed();
-    const bool replaceUnderscore = settings ? settings->replaceUnderscore : ui->chkWd14ReplaceUnderscore->isChecked();
-    const bool escapeBrackets = settings ? settings->escapeBrackets : ui->chkWd14EscapeBrackets->isChecked();
-    if (replaceUnderscore) {
-        formatted.replace("_", " ");
-    }
-    if (escapeBrackets) {
-        formatted = escapeParentheses(formatted);
-    }
-    return formatted;
 }
 
 void PromptParserWidget::loadWd14TagUsageCounts()
@@ -1610,74 +1518,43 @@ void PromptParserWidget::updateWd14TagUsageColumn()
     }
 }
 
-void PromptParserWidget::applyWd14Result(const Wd14InferenceResult &result, const Wd14RenderSettings *settings)
+void PromptParserWidget::applyWd14Result(const Wd14InferenceResult &result, const Wd14RenderSettings &settings)
 {
-    const Wd14RenderSettings effectiveSettings = settings ? *settings : currentWd14Settings();
-    ui->treeWd14Ratings->clear();
-    ui->treeWd14Tags->clear();
-
-    for (Wd14TagScore rating : result.ratings) {
-        auto *item = new Wd14ScoreItem(ui->treeWd14Ratings);
-        item->setText(0, formatWd14Tag(rating.tag, settings));
-        item->setText(1, QString::number(rating.confidence * 100.0f, 'f', 2) + "%");
-        item->setData(1, Qt::UserRole, rating.confidence);
+    const Wd14TagRenderer renderer(settings);
+    for (auto *tree : {ui->treeWd14Ratings, ui->treeWd14Tags}) {
+        tree->setSortingEnabled(false);
+        tree->clear();
     }
+    const auto addScore = [](QTreeWidget *tree, const QString &text, float confidence) {
+        auto *item = new Wd14ScoreItem(tree);
+        item->setText(0, text);
+        item->setText(1, QString::number(confidence * 100.0f, 'f', 2) + "%");
+        item->setData(1, Qt::UserRole, confidence);
+        return item;
+    };
+    for (const auto &rating : result.ratings)
+        addScore(ui->treeWd14Ratings, renderer.format(rating.tag), rating.confidence);
 
-    QSet<QString> excluded;
-    for (const QString &tag : splitWd14TagList(effectiveSettings.excludeTags))
-        excluded.insert(normalizedWd14TagKey(tag));
-    for (const QString &tag : splitWd14TagList(effectiveSettings.defaultExclude))
-        excluded.insert(normalizedWd14TagKey(tag));
-
-    QVector<Wd14TagScore> visibleTags;
-    visibleTags.reserve(result.tags.size());
-    for (Wd14TagScore score : result.tags) {
-        if (excluded.contains(normalizedWd14TagKey(score.tag))) continue;
-        const Wd14TranslationInfo info = parseWd14TranslationInfo(
-            score.tag, translationValueForTag(score.tag, m_translationMap));
-        score.category = info.category;
-        score.translation = info.translation;
-        score.priority = info.priority;
-        score.usageCount = m_wd14TagUsageCounts.value(TagUtils::normalizedPromptTagKey(score.tag));
-        visibleTags.append(score);
-    }
-
-    const bool sortAlphabetically = effectiveSettings.sortAlphabetically;
-    if (sortAlphabetically) {
-        std::sort(visibleTags.begin(), visibleTags.end(), [](const Wd14TagScore &a, const Wd14TagScore &b) {
-            return QString::compare(a.tag, b.tag, Qt::CaseInsensitive) < 0;
-        });
-    }
-
-    QSet<QString> seen;
-    for (const Wd14TagScore &score : visibleTags) {
-        const QString formatted = formatWd14Tag(score.tag, settings);
-        const QString key = normalizedWd14TagKey(formatted);
-        if (formatted.isEmpty() || seen.contains(key)) continue;
-        seen.insert(key);
-
-        auto *item = new Wd14ScoreItem(ui->treeWd14Tags);
-        item->setText(0, formatted);
-        item->setText(1, QString::number(score.confidence * 100.0f, 'f', 2) + "%");
-        item->setText(2, score.category);
-        item->setText(3, score.translation);
-        item->setText(4, score.priority);
-        item->setText(5, QString::number(score.usageCount));
+    wd14LastTagsText = renderer.render(result.tags, [&](const Wd14TagScore &score, const QString &formatted) {
+        const auto info = parseWd14TranslationInfo(score.tag, translationValueForTag(score.tag, m_translationMap));
+        const int usageCount = m_wd14TagUsageCounts.value(TagUtils::normalizedPromptTagKey(score.tag));
+        auto *item = addScore(ui->treeWd14Tags, formatted, score.confidence);
+        item->setText(2, info.category);
+        item->setText(3, info.translation);
+        item->setText(4, info.priority);
+        item->setText(5, QString::number(usageCount));
         item->setData(0, Qt::UserRole, score.tag);
-        item->setData(1, Qt::UserRole, score.confidence);
-        item->setData(4, Qt::UserRole, score.priority.toLongLong());
-        item->setData(5, Qt::UserRole, score.usageCount);
-    }
-
-    wd14LastTagsText = renderWd14TagText(result, effectiveSettings);
+        item->setData(4, Qt::UserRole, info.priority.toLongLong());
+        item->setData(5, Qt::UserRole, usageCount);
+    });
     ui->txtWd14FinalTags->setPlainText(wd14LastTagsText);
     ui->btnWd14Copy->setEnabled(!wd14LastTagsText.isEmpty());
-    ui->treeWd14Ratings->resizeColumnToContents(0);
-    ui->treeWd14Ratings->resizeColumnToContents(1);
-    ui->treeWd14Tags->resizeColumnToContents(0);
-    ui->treeWd14Tags->resizeColumnToContents(1);
-    ui->treeWd14Ratings->sortByColumn(1, Qt::DescendingOrder);
-    ui->treeWd14Tags->sortByColumn(1, Qt::DescendingOrder);
+    for (auto *tree : {ui->treeWd14Ratings, ui->treeWd14Tags}) {
+        tree->resizeColumnToContents(0);
+        tree->resizeColumnToContents(1);
+        tree->header()->setSortIndicator(1, Qt::DescendingOrder);
+        tree->setSortingEnabled(true);
+    }
 }
 
 void PromptParserWidget::updateWd14MemoryLabel(quint64 totalBytes, quint64 availableBytes)
@@ -1729,7 +1606,7 @@ void PromptParserWidget::loadWd14History()
     });
     connect(m_wd14HistoryWatcher, &QFutureWatcher<QVector<Wd14HistoryEntry>>::finished, this, [this]() {
         if (!m_wd14HistoryWatcher) return;
-        QVector<Wd14HistoryEntry> entries = m_wd14HistoryWatcher->result();
+        QVector<Wd14HistoryEntry> entries = m_wd14HistoryWatcher->future().takeResult();
         QSet<QString> ids;
         for (const Wd14HistoryEntry &entry : std::as_const(entries)) ids.insert(entry.id);
         for (const Wd14HistoryEntry &entry : std::as_const(m_pendingWd14HistoryEntries)) {
@@ -1815,7 +1692,7 @@ void PromptParserWidget::previewWd14HistoryEntry(const QModelIndex &index)
 {
     const Wd14HistoryEntry *entry = m_wd14HistoryModel->entryAt(index.row());
     if (!entry) return;
-    applyWd14Result(entry->result, &entry->settings);
+    applyWd14Result(entry->result, entry->settings);
     ui->lblWd14Elapsed->setText(AppText::tr("用时: %1 sec.").arg(entry->result.elapsedSec, 0, 'f', 2));
     updateWd14MemoryLabel(entry->result.totalMemory, entry->result.availableMemory);
     setWd14Status(AppText::tr("正在预览 %1 的历史结果。").arg(QFileInfo(entry->imagePath).fileName()));
@@ -1826,7 +1703,7 @@ void PromptParserWidget::restoreWd14HistoryEntry()
 {
     const Wd14HistoryEntry *entry = currentWd14HistoryEntry();
     if (!entry) return;
-    applyWd14Result(entry->result, &entry->settings);
+    applyWd14Result(entry->result, entry->settings);
     ui->lblWd14Elapsed->setText(AppText::tr("用时: %1 sec.").arg(entry->result.elapsedSec, 0, 'f', 2));
     updateWd14MemoryLabel(entry->result.totalMemory, entry->result.availableMemory);
     if (QFile::exists(entry->imagePath)) {
@@ -1915,26 +1792,22 @@ void PromptParserWidget::browseWd14BatchFolder()
 
 void PromptParserWidget::scanWd14BatchFolder()
 {
-    if (m_wd14BatchScanWatcher || m_wd14BatchProcess->state() != QProcess::NotRunning) return;
+    if (m_wd14BatchScanWatcher || m_wd14BatchDir) return;
     const QString folder = ui->editWd14BatchFolder->text().trimmed();
-    if (!QDir(folder).exists()) {
+    if (folder.isEmpty() || !QDir(folder).exists()) {
         setWd14BatchStatus(AppText::tr("请选择有效的图片文件夹。"));
         return;
     }
-    ui->btnWd14BatchScan->setEnabled(false);
-    ui->btnWd14BatchStart->setEnabled(false);
     setWd14BatchStatus(AppText::tr("正在后台扫描图片..."));
     const bool recursive = ui->chkWd14BatchRecursive->isChecked();
     m_wd14BatchScanWatcher = new QFutureWatcher<QVector<Wd14BatchItem>>(this);
-    setWd14BatchRunning(false);
+    updateWd14BatchControls();
     connect(m_wd14BatchScanWatcher, &QFutureWatcher<QVector<Wd14BatchItem>>::finished, this, [this]() {
         if (!m_wd14BatchScanWatcher) return;
-        m_wd14BatchModel->setItems(m_wd14BatchScanWatcher->result());
+        m_wd14BatchModel->setItems(m_wd14BatchScanWatcher->future().takeResult());
         m_wd14BatchScanWatcher->deleteLater();
         m_wd14BatchScanWatcher = nullptr;
         applyWd14BatchExistingPolicy();
-        setWd14BatchRunning(false);
-        updateWd14BatchCounts();
         setWd14BatchStatus(AppText::tr("扫描完成，共找到 %1 张图片。").arg(m_wd14BatchModel->rowCount()));
     });
     connect(m_wd14BatchScanWatcher, &QFutureWatcherBase::progressTextChanged, this, [this](const QString &text) {
@@ -1949,24 +1822,16 @@ void PromptParserWidget::scanWd14BatchFolder()
 
 void PromptParserWidget::applyWd14BatchExistingPolicy()
 {
-    if (!m_wd14BatchModel || m_wd14BatchProcess->state() != QProcess::NotRunning) return;
-    const bool skipExisting = ui->comboWd14BatchExistingPolicy->currentIndex() == 0;
-    for (Wd14BatchItem &item : m_wd14BatchModel->items()) {
-        if (item.status == Wd14BatchStatus::Conflict || item.status == Wd14BatchStatus::Success) continue;
-        if (skipExisting && QFile::exists(item.txtPath)) {
-            item.status = Wd14BatchStatus::Skipped;
-            item.error.clear();
-        } else if (item.status == Wd14BatchStatus::Skipped) {
-            item.status = Wd14BatchStatus::Waiting;
-        }
-    }
-    m_wd14BatchModel->notifyAll();
+    if (!m_wd14BatchModel || m_wd14BatchDir || m_wd14BatchScanWatcher) return;
+    m_wd14BatchModel->applyExistingPolicy(ui->comboWd14BatchExistingPolicy->currentIndex() == 0);
     updateWd14BatchCounts();
+    updateWd14BatchControls();
+    updateWd14BatchSelection();
 }
 
 void PromptParserWidget::startWd14Batch(bool retryOnly)
 {
-    if (m_wd14BatchProcess->state() != QProcess::NotRunning || wd14Process->state() != QProcess::NotRunning) {
+    if (m_wd14BatchDir || m_wd14BatchScanWatcher || wd14Process->state() != QProcess::NotRunning) {
         setWd14BatchStatus(AppText::tr("单图或批量 WD14 正在运行，请等待或先停止。"));
         return;
     }
@@ -1985,105 +1850,116 @@ void PromptParserWidget::startWd14Batch(bool retryOnly)
         return;
     }
 
-    applyWd14BatchExistingPolicy();
-    QStringList paths;
-    for (Wd14BatchItem &item : m_wd14BatchModel->items()) {
-        const bool retryCandidate = item.status == Wd14BatchStatus::Failed
-            || item.status == Wd14BatchStatus::Stopped
-            || item.status == Wd14BatchStatus::Waiting;
-        const bool startCandidate = item.status == Wd14BatchStatus::Waiting;
-        if ((retryOnly && retryCandidate) || (!retryOnly && startCandidate)) {
-            item.status = Wd14BatchStatus::Waiting;
-            item.error.clear();
-            item.finalTags.clear();
-            item.tagCount = 0;
-            item.elapsedSec = 0.0;
-            paths.append(item.imagePath);
-        }
-    }
-    if (paths.isEmpty()) {
-        setWd14BatchStatus(AppText::tr("没有需要处理的图片。"));
-        updateWd14BatchCounts();
+    m_wd14BatchDir = QSharedPointer<QTemporaryDir>::create();
+    if (!m_wd14BatchDir->isValid()) {
+        finishWd14Batch(AppText::tr("无法创建批量图片清单: ") + m_wd14BatchDir->errorString());
         return;
     }
-
-    QTemporaryFile manifest(QDir::tempPath() + "/sdlm_wd14_batch_XXXXXX.txt");
-    manifest.setAutoRemove(false);
-    if (!manifest.open()) {
-        setWd14BatchStatus(AppText::tr("无法创建批量图片清单: ") + manifest.errorString());
-        return;
-    }
-    for (const QString &path : paths) {
-        manifest.write(path.toUtf8());
-        manifest.write("\n");
-    }
-    m_wd14BatchManifestPath = manifest.fileName();
-    manifest.close();
-
-    m_activeWd14BatchSettings = currentWd14Settings();
+    const auto directory = m_wd14BatchDir;
+    const QString python = selectedPythonPath();
+    const auto settings = currentWd14Settings();
+    m_wd14BatchRenderer = Wd14TagRenderer(settings);
+    const QString threshold = QString::number(settings.threshold, 'f', 4);
     m_activeWd14BatchPrefix = ui->editWd14BatchPrefix->text();
     m_activeWd14BatchSuffix = ui->editWd14BatchSuffix->text();
     m_activeWd14BatchExistingPolicy = ui->comboWd14BatchExistingPolicy->currentIndex();
     m_wd14BatchStdoutBuffer.clear();
     m_wd14BatchFatalError.clear();
     m_wd14BatchStopRequested = false;
-    setWd14BatchRunning(true);
-    m_wd14BatchModel->notifyAll();
-    updateWd14BatchCounts();
-    setWd14BatchStatus(AppText::tr("正在启动批量打标，共 %1 张图片...").arg(paths.size()));
-    QStringList arguments;
-    arguments << scriptPath
-              << "--manifest" << m_wd14BatchManifestPath
-              << "--model-dir" << modelDir
-              << "--threshold" << QString::number(m_activeWd14BatchSettings.threshold, 'f', 4);
-    m_wd14BatchProcess->start(selectedPythonPath(), arguments);
+    const bool skipExisting = m_activeWd14BatchExistingPolicy == 0;
+    updateWd14BatchControls();
+    setWd14BatchStatus(AppText::tr("正在后台扫描图片..."));
+    auto *watcher = new QFutureWatcher<Wd14BatchPlan>(this);
+    m_wd14BatchPreparation = watcher;
+    observeCount(watcher, this, [this](int done, int total) {
+        if (!m_wd14BatchStopRequested)
+            setWd14BatchStatus(AppText::tr("正在后台扫描图片...") + QStringLiteral(" %1 / %2").arg(done).arg(total));
+    });
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, python, scriptPath, modelDir, threshold] {
+        watcher->deleteLater();
+        m_wd14BatchPreparation = nullptr;
+        if (m_wd14BatchStopRequested || watcher->isCanceled()) {
+            finishWd14Batch({});
+            return;
+        }
+        const auto plan = watcher->future().takeResult();
+        if (!plan.error.isEmpty()) {
+            finishWd14Batch(AppText::tr("无法创建批量图片清单: ") + plan.error);
+            return;
+        }
+        m_wd14BatchModel->applyPlan(plan);
+        if (plan.pending.isEmpty()) {
+            finishWd14Batch(AppText::tr("没有需要处理的图片。"));
+            return;
+        }
+        updateWd14BatchCounts();
+        updateWd14BatchSelection();
+        setWd14BatchStatus(AppText::tr("正在启动批量打标，共 %1 张图片...").arg(plan.pending.size()));
+        m_wd14BatchProcess->start(python, {scriptPath, "--manifest", m_wd14BatchDir->filePath("images.txt"),
+            "--model-dir", modelDir, "--threshold", threshold});
+    });
+    watcher->setFuture(QtConcurrent::run([directory, items = m_wd14BatchModel->items(), skipExisting, retryOnly]
+                                         (QPromise<Wd14BatchPlan> &job) {
+        auto progress = taskCounter(job);
+        job.addResult(prepareWd14Batch(items, directory->filePath("images.txt"), skipExisting, retryOnly,
+                                      [&](int done) {
+            progress(done, items.size());
+            return !job.isCanceled();
+        }));
+    }));
 }
 
 void PromptParserWidget::stopWd14Batch()
 {
-    if (m_wd14BatchProcess->state() == QProcess::NotRunning) return;
+    if (!m_wd14BatchDir || m_wd14BatchStopRequested) return;
     m_wd14BatchStopRequested = true;
+    updateWd14BatchControls();
     setWd14BatchStatus(AppText::tr("正在停止批量任务..."));
-    m_wd14BatchProcess->kill();
+    if (m_wd14BatchPreparation) m_wd14BatchPreparation->cancel();
+    else m_wd14BatchProcess->kill();
+}
+
+void PromptParserWidget::finishWd14Batch(const QString &message)
+{
+    setWd14BatchStatus(m_wd14BatchStopRequested ? AppText::tr("批量任务已停止，可继续失败/未完成项。") : message);
+    m_wd14BatchDir.reset();
+    m_wd14BatchFatalError.clear();
+    m_wd14BatchStopRequested = false;
+    updateWd14BatchControls();
+    updateWd14BatchCounts();
+    updateWd14BatchSelection();
 }
 
 void PromptParserWidget::clearWd14Batch()
 {
-    if (m_wd14BatchProcess->state() != QProcess::NotRunning || m_wd14BatchScanWatcher) return;
+    if (m_wd14BatchDir || m_wd14BatchScanWatcher) return;
     m_wd14BatchModel->clear();
+    updateWd14BatchControls();
     ui->listWd14Batch->setCurrentIndex(QModelIndex());
     updateWd14BatchCounts();
     updateWd14BatchSelection();
     setWd14BatchStatus(AppText::tr("任务列表已清空。"));
 }
 
-void PromptParserWidget::setWd14BatchRunning(bool running)
+void PromptParserWidget::updateWd14BatchControls()
 {
-    const bool hasItems = m_wd14BatchModel && !m_wd14BatchModel->items().isEmpty();
-    bool hasWaiting = false;
-    bool hasRetryable = false;
-    if (m_wd14BatchModel) {
-        for (const Wd14BatchItem &item : m_wd14BatchModel->items()) {
-            hasWaiting = hasWaiting || item.status == Wd14BatchStatus::Waiting;
-            hasRetryable = hasRetryable || item.status == Wd14BatchStatus::Waiting
-                || item.status == Wd14BatchStatus::Failed
-                || item.status == Wd14BatchStatus::Stopped;
-        }
-    }
-    const bool scanning = m_wd14BatchScanWatcher != nullptr;
-    const bool idle = !running && !scanning;
+    const auto &counts = m_wd14BatchModel->counts();
+    const bool idle = !m_wd14BatchDir && !m_wd14BatchScanWatcher;
+    const bool singleIdle = wd14Process->state() == QProcess::NotRunning;
+    const bool canStart = idle && singleIdle;
     ui->btnWd14BatchBrowse->setEnabled(idle);
+    ui->editWd14BatchFolder->setEnabled(idle);
     ui->btnWd14BatchScan->setEnabled(idle);
-    ui->btnWd14BatchStart->setEnabled(idle && hasWaiting);
-    ui->btnWd14BatchRetry->setEnabled(idle && hasRetryable);
-    ui->btnWd14BatchStop->setEnabled(running);
-    ui->btnWd14BatchClear->setEnabled(idle && hasItems);
-    ui->btnWd14BatchEditSettings->setEnabled(idle);
+    ui->btnWd14BatchStart->setEnabled(canStart && counts.waiting);
+    ui->btnWd14BatchRetry->setEnabled(canStart && counts.canRetry());
+    ui->btnWd14BatchStop->setEnabled(m_wd14BatchDir && !m_wd14BatchStopRequested);
+    ui->btnWd14BatchClear->setEnabled(idle && m_wd14BatchModel->rowCount());
+    ui->btnWd14BatchEditSettings->setEnabled(canStart);
     ui->comboWd14BatchExistingPolicy->setEnabled(idle);
     ui->chkWd14BatchRecursive->setEnabled(idle);
     ui->editWd14BatchPrefix->setEnabled(idle);
     ui->editWd14BatchSuffix->setEnabled(idle);
-    ui->btnWd14Run->setEnabled(!running && wd14Process->state() == QProcess::NotRunning);
+    ui->btnWd14Run->setEnabled(!m_wd14BatchDir && singleIdle);
 }
 
 void PromptParserWidget::setWd14Status(const QString &text)
@@ -2134,21 +2010,12 @@ void PromptParserWidget::updateWd14BatchCaptionPreview()
 
 void PromptParserWidget::updateWd14BatchCounts()
 {
-    int success = 0, skipped = 0, failed = 0, remaining = 0, completed = 0;
-    for (const Wd14BatchItem &item : m_wd14BatchModel->items()) {
-        switch (item.status) {
-        case Wd14BatchStatus::Success: ++success; ++completed; break;
-        case Wd14BatchStatus::Skipped: ++skipped; ++completed; break;
-        case Wd14BatchStatus::Conflict: ++skipped; ++completed; break;
-        case Wd14BatchStatus::Failed: ++failed; ++completed; break;
-        default: ++remaining; break;
-        }
-    }
+    const auto &counts = m_wd14BatchModel->counts();
     ui->lblWd14BatchCounts->setText(
-        AppText::tr("成功 %1 | 跳过 %2 | 失败 %3 | 未处理 %4").arg(success).arg(skipped).arg(failed).arg(remaining));
+        AppText::tr("成功 %1 | 跳过 %2 | 失败 %3 | 未处理 %4")
+            .arg(counts.success).arg(counts.skipped).arg(counts.failed).arg(counts.remaining()));
     ui->progressWd14Batch->setRange(0, qMax(1, m_wd14BatchModel->rowCount()));
-    ui->progressWd14Batch->setValue(completed);
-    setWd14BatchRunning(m_wd14BatchProcess && m_wd14BatchProcess->state() != QProcess::NotRunning);
+    ui->progressWd14Batch->setValue(counts.completed());
 }
 
 void PromptParserWidget::updateWd14BatchSelection()
@@ -2165,93 +2032,27 @@ void PromptParserWidget::updateWd14BatchSelection()
     ui->textWd14BatchSelectedTags->setPlainText(item->error.isEmpty() ? item->finalTags : item->error);
 }
 
-QString PromptParserWidget::renderWd14TagText(const Wd14InferenceResult &result,
-                                               const Wd14RenderSettings &settings) const
-{
-    QSet<QString> excluded;
-    for (const QString &tag : splitWd14TagList(settings.excludeTags)) excluded.insert(normalizedWd14TagKey(tag));
-    for (const QString &tag : splitWd14TagList(settings.defaultExclude)) excluded.insert(normalizedWd14TagKey(tag));
-    QVector<Wd14TagScore> tags;
-    for (const Wd14TagScore &tag : result.tags) {
-        if (!excluded.contains(normalizedWd14TagKey(tag.tag))) tags.append(tag);
-    }
-    if (settings.sortAlphabetically) {
-        std::sort(tags.begin(), tags.end(), [](const Wd14TagScore &a, const Wd14TagScore &b) {
-            return QString::compare(a.tag, b.tag, Qt::CaseInsensitive) < 0;
-        });
-    }
-    QStringList output;
-    QSet<QString> seen;
-    for (const Wd14TagScore &tag : tags) {
-        const QString formatted = formatWd14Tag(tag.tag, &settings);
-        const QString key = normalizedWd14TagKey(formatted);
-        if (formatted.isEmpty() || seen.contains(key)) continue;
-        seen.insert(key);
-        output.append(settings.includeConfidence
-            ? QString("%1 (%2%)").arg(formatted).arg(tag.confidence * 100.0f, 0, 'f', 2)
-            : formatted);
-    }
-    for (const QString &extra : splitWd14TagList(settings.additionalTags)) {
-        if (excluded.contains(normalizedWd14TagKey(extra))) continue;
-        const QString formatted = formatWd14Tag(extra, &settings);
-        const QString key = normalizedWd14TagKey(formatted);
-        if (!formatted.isEmpty() && !seen.contains(key)) {
-            seen.insert(key);
-            output.append(formatted);
-        }
-    }
-    return output.join(", ");
-}
-
-QString PromptParserWidget::buildWd14BatchCaption(const QString &newTags, const QString &existingText) const
-{
-    const QString &prefix = m_activeWd14BatchPrefix;
-    const QString &suffix = m_activeWd14BatchSuffix;
-    QString middle = existingText;
-    if (!prefix.isEmpty() && middle.startsWith(prefix)) middle.remove(0, prefix.size());
-    if (!suffix.isEmpty() && middle.endsWith(suffix)) middle.chop(suffix.size());
-    QStringList combined;
-    QSet<QString> seen;
-    const auto appendParts = [&](const QString &text) {
-        for (const QString &part : text.split(',', Qt::SkipEmptyParts)) {
-            const QString tag = part.trimmed();
-            QString key = normalizedWd14TagKey(tag);
-            if (tag.isEmpty() || seen.contains(key)) continue;
-            seen.insert(key);
-            combined.append(tag);
-        }
-    };
-    appendParts(middle);
-    appendParts(newTags);
-    return prefix + combined.join(", ") + suffix;
-}
-
-bool PromptParserWidget::writeWd14BatchTxt(Wd14BatchItem &item, const QString &newTags, QString *error)
+void PromptParserWidget::writeWd14BatchTxt(Wd14BatchItem &item, const QString &newTags)
 {
     QString existing;
     if (m_activeWd14BatchExistingPolicy == 2 && QFile::exists(item.txtPath)) {
         QFile input(item.txtPath);
-        if (!input.open(QIODevice::ReadOnly | QIODevice::Text)) {
-            if (error) *error = "无法读取已有 TXT: " + input.errorString();
-            return false;
+        if (input.open(QIODevice::ReadOnly | QIODevice::Text)) existing = QString::fromUtf8(input.readAll());
+        if (input.error() != QFileDevice::NoError) {
+            item.error = "无法读取已有 TXT: " + input.errorString();
+            item.status = Wd14BatchStatus::Failed;
+            return;
         }
-        existing = QString::fromUtf8(input.readAll());
         while (existing.endsWith('\n') || existing.endsWith('\r')) existing.chop(1);
     }
-    const QString caption = buildWd14BatchCaption(newTags, existing);
-    QSaveFile output(item.txtPath);
-    if (!output.open(QIODevice::WriteOnly | QIODevice::Text)) {
-        if (error) *error = "无法写入 TXT: " + output.errorString();
-        return false;
+    const QString caption = wd14BatchCaption(m_activeWd14BatchPrefix, newTags, m_activeWd14BatchSuffix, existing);
+    item.status = saveWd14Caption(item.txtPath, caption, m_activeWd14BatchExistingPolicy == 0, item.error);
+    if (item.status == Wd14BatchStatus::Failed) return;
+    item.txtExists = true;
+    if (item.status == Wd14BatchStatus::Success) {
+        item.finalTags = caption;
+        item.tagCount = newTags.split(',', Qt::SkipEmptyParts).size();
     }
-    output.write(caption.toUtf8());
-    output.write("\n");
-    if (!output.commit()) {
-        if (error) *error = "提交 TXT 失败: " + output.errorString();
-        return false;
-    }
-    item.finalTags = caption;
-    return true;
 }
 
 void PromptParserWidget::processWd14BatchOutput()
@@ -2273,10 +2074,7 @@ void PromptParserWidget::processWd14BatchEvent(const QJsonObject &event)
 {
     const QString type = event.value("event").toString();
     if (type == "started") {
-        for (Wd14BatchItem &item : m_wd14BatchModel->items()) {
-            if (item.status == Wd14BatchStatus::Waiting) item.status = Wd14BatchStatus::Running;
-        }
-        m_wd14BatchModel->notifyAll();
+        m_wd14BatchModel->markRunning();
         setWd14BatchStatus(AppText::tr("模型已加载，正在处理 %1 张图片...").arg(event.value("total").toInt()));
         return;
     }
@@ -2290,34 +2088,19 @@ void PromptParserWidget::processWd14BatchEvent(const QJsonObject &event)
         return;
     }
     if (type != "item") return;
-    const QString path = QFileInfo(event.value("image").toString()).absoluteFilePath();
-    const int row = m_wd14BatchModel->rowForPath(path);
-    if (row < 0) return;
-    Wd14BatchItem &item = m_wd14BatchModel->items()[row];
+    const int row = m_wd14BatchModel->rowForPath(event.value("image").toString());
+    if (row < 0 || m_wd14BatchStopRequested) return;
+    Wd14BatchItem item = *m_wd14BatchModel->itemAt(row);
+    if (item.status != Wd14BatchStatus::Running && item.status != Wd14BatchStatus::Waiting) return;
     item.elapsedSec = event.value("elapsed_sec").toDouble();
     if (!event.value("ok").toBool(false)) {
         item.status = Wd14BatchStatus::Failed;
         item.error = event.value("error").toString("图片推理失败。");
     } else {
-        Wd14InferenceResult result;
-        result.ok = true;
-        result.elapsedSec = item.elapsedSec;
-        for (const QJsonValue &value : event.value("tags").toArray()) {
-            const Wd14TagScore score = parseScoreObject(value.toObject());
-            if (!score.tag.isEmpty()) result.tags.append(score);
-        }
-        const QString tags = renderWd14TagText(result, m_activeWd14BatchSettings);
-        QString writeError;
-        if (writeWd14BatchTxt(item, tags, &writeError)) {
-            item.status = Wd14BatchStatus::Success;
-            item.tagCount = tags.split(',', Qt::SkipEmptyParts).size();
-            item.error.clear();
-        } else {
-            item.status = Wd14BatchStatus::Failed;
-            item.error = writeError;
-        }
+        const auto scores = wd14ScoresFromJson(event.value("tags").toArray());
+        writeWd14BatchTxt(item, m_wd14BatchRenderer.render(scores));
     }
-    m_wd14BatchModel->notifyRow(row);
+    m_wd14BatchModel->setResult(row, std::move(item));
     updateWd14BatchCounts();
     if (ui->listWd14Batch->currentIndex().row() == row) updateWd14BatchSelection();
 }

@@ -1,18 +1,15 @@
 #include "wd14historymodel.h"
+#include "wd14thumbnails.h"
 
 #include "styleconstants.h"
 
 #include <QFile>
 #include <QFileInfo>
-#include <QFutureWatcher>
-#include <QImageReader>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QPainter>
-#include <QPainterPath>
-#include <QtConcurrent/QtConcurrent>
-
 #include <algorithm>
+#include <numeric>
 
 namespace {
 
@@ -25,31 +22,11 @@ QJsonObject scoreToJson(const Wd14TagScore &score)
     return object;
 }
 
-Wd14TagScore scoreFromJson(const QJsonObject &object)
-{
-    Wd14TagScore score;
-    score.tag = object.value("tag").toString();
-    score.confidence = float(object.value("confidence").toDouble());
-    score.category = object.value("category").toString();
-    return score;
-}
-
 QJsonArray scoresToJson(const QVector<Wd14TagScore> &scores)
 {
     QJsonArray array;
     for (const Wd14TagScore &score : scores) array.append(scoreToJson(score));
     return array;
-}
-
-QVector<Wd14TagScore> scoresFromJson(const QJsonArray &array)
-{
-    QVector<Wd14TagScore> scores;
-    scores.reserve(array.size());
-    for (const QJsonValue &value : array) {
-        const Wd14TagScore score = scoreFromJson(value.toObject());
-        if (!score.tag.isEmpty()) scores.append(score);
-    }
-    return scores;
 }
 
 QString normalizedSearchText(QString text)
@@ -121,8 +98,8 @@ bool wd14HistoryEntryFromJson(const QJsonObject &object, Wd14HistoryEntry *entry
     parsed.result.elapsedSec = object.value("elapsed_sec").toDouble();
     parsed.result.totalMemory = object.value("total_memory").toString().toULongLong();
     parsed.result.availableMemory = object.value("available_memory").toString().toULongLong();
-    parsed.result.ratings = scoresFromJson(object.value("ratings").toArray());
-    parsed.result.tags = scoresFromJson(object.value("tags").toArray());
+    parsed.result.ratings = wd14ScoresFromJson(object.value("ratings").toArray());
+    parsed.result.tags = wd14ScoresFromJson(object.value("tags").toArray());
     parsed.result.finalTags = parsed.finalTags;
     if (parsed.id.isEmpty() || !parsed.createdAt.isValid()) return false;
     *entry = parsed;
@@ -149,7 +126,7 @@ QVector<Wd14HistoryEntry> loadWd14HistoryFile(const QString &path, const std::fu
 }
 
 Wd14HistoryModel::Wd14HistoryModel(QObject *parent)
-    : QAbstractListModel(parent)
+    : QAbstractListModel(parent), m_thumbnails(new Wd14Thumbnails(this, ThumbnailRole, 72))
 {
 }
 
@@ -164,17 +141,12 @@ QVariant Wd14HistoryModel::data(const QModelIndex &index, int role) const
     if (!entry) return {};
     if (role == Qt::DisplayRole) return QFileInfo(entry->imagePath).fileName();
     if (role == EntryIdRole) return entry->id;
-    if (role == MissingImageRole) return !QFileInfo::exists(entry->imagePath);
     if (role == Qt::ToolTipRole) {
         return QString("%1\n%2\n%3")
             .arg(QFileInfo(entry->imagePath).fileName(), entry->imagePath,
                  entry->createdAt.toLocalTime().toString("yyyy-MM-dd HH:mm:ss"));
     }
-    if (role == ThumbnailRole) {
-        const auto it = m_thumbnailCache.constFind(entry->imagePath);
-        if (it != m_thumbnailCache.cend()) return *it;
-        requestThumbnail(entry->imagePath);
-    }
+    if (role == ThumbnailRole) return m_thumbnails->request(index, entry->imagePath);
     return {};
 }
 
@@ -182,38 +154,47 @@ void Wd14HistoryModel::setEntries(QVector<Wd14HistoryEntry> entries)
 {
     beginResetModel();
     m_entries = std::move(entries);
-    m_visibleRows.clear();
-    for (int i = 0; i < m_entries.size(); ++i) {
-        if (matchesSearch(m_entries.at(i))) m_visibleRows.append(i);
-    }
-    std::sort(m_visibleRows.begin(), m_visibleRows.end(), [this](int left, int right) {
-        const QDateTime a = m_entries.at(left).createdAt;
-        const QDateTime b = m_entries.at(right).createdAt;
-        if (a == b) return m_entries.at(left).id < m_entries.at(right).id;
-        return m_newestFirst ? a > b : a < b;
-    });
+    m_thumbnails->clear();
+    rebuildIndex();
     endResetModel();
 }
 
 void Wd14HistoryModel::prependEntry(const Wd14HistoryEntry &entry)
 {
-    m_entries.prepend(entry);
-    rebuildVisibleRows();
+    // Append to storage so existing source row numbers and cached search keys stay valid.
+    const int row = m_entries.size();
+    m_entries.append(entry);
+    m_searchKeys.append(QString());
+    m_thumbnails->invalidate(entry.imagePath);
+    const auto position = [this, row](const QVector<int> &rows) {
+        return std::lower_bound(rows.cbegin(), rows.cend(), row,
+            [this](int a, int b) { return precedes(a, b); }) - rows.cbegin();
+    };
+    m_sortedRows.insert(position(m_sortedRows), row);
+    if (!matchesSearch(row)) return;
+    const int at = position(m_visibleRows);
+    beginInsertRows({}, at, at);
+    m_visibleRows.insert(at, row);
+    endInsertRows();
 }
 
 void Wd14HistoryModel::setSearchText(const QString &text)
 {
     const QString normalized = normalizedSearchText(text);
     if (m_searchText == normalized) return;
+    beginResetModel();
     m_searchText = normalized;
-    rebuildVisibleRows();
+    filterRows();
+    endResetModel();
 }
 
 void Wd14HistoryModel::setNewestFirst(bool newestFirst)
 {
     if (m_newestFirst == newestFirst) return;
+    beginResetModel();
     m_newestFirst = newestFirst;
-    rebuildVisibleRows();
+    sortAndFilter();
+    endResetModel();
 }
 
 const Wd14HistoryEntry *Wd14HistoryModel::entryAt(int row) const
@@ -231,76 +212,64 @@ QVector<Wd14HistoryEntry> Wd14HistoryModel::allEntries() const
 void Wd14HistoryModel::removeIds(const QSet<QString> &ids)
 {
     if (ids.isEmpty()) return;
-    m_entries.erase(std::remove_if(m_entries.begin(), m_entries.end(), [&ids](const Wd14HistoryEntry &entry) {
-        return ids.contains(entry.id);
-    }), m_entries.end());
-    rebuildVisibleRows();
+    beginResetModel();
+    m_entries.removeIf([&ids](const Wd14HistoryEntry &entry) { return ids.contains(entry.id); });
+    rebuildIndex();
+    endResetModel();
 }
 
 void Wd14HistoryModel::clear()
 {
-    beginResetModel();
-    m_entries.clear();
-    m_visibleRows.clear();
-    m_thumbnailCache.clear();
-    m_thumbnailLru.clear();
-    endResetModel();
+    setEntries({});
 }
 
-void Wd14HistoryModel::rebuildVisibleRows()
+bool Wd14HistoryModel::precedes(int left, int right) const
 {
-    beginResetModel();
-    m_visibleRows.clear();
-    for (int i = 0; i < m_entries.size(); ++i) {
-        if (matchesSearch(m_entries.at(i))) m_visibleRows.append(i);
-    }
-    std::sort(m_visibleRows.begin(), m_visibleRows.end(), [this](int left, int right) {
-        const QDateTime a = m_entries.at(left).createdAt;
-        const QDateTime b = m_entries.at(right).createdAt;
-        if (a == b) return m_entries.at(left).id < m_entries.at(right).id;
-        return m_newestFirst ? a > b : a < b;
-    });
-    endResetModel();
+    const auto &a = m_entries.at(left);
+    const auto &b = m_entries.at(right);
+    if (a.createdAt == b.createdAt) return a.id < b.id;
+    return m_newestFirst ? a.createdAt > b.createdAt : a.createdAt < b.createdAt;
 }
 
-bool Wd14HistoryModel::matchesSearch(const Wd14HistoryEntry &entry) const
+void Wd14HistoryModel::rebuildIndex()
+{
+    m_searchKeys = QVector<QString>(m_entries.size());
+    m_sortedRows.resize(m_entries.size());
+    std::iota(m_sortedRows.begin(), m_sortedRows.end(), 0);
+    sortAndFilter();
+}
+
+void Wd14HistoryModel::sortAndFilter()
+{
+    std::sort(m_sortedRows.begin(), m_sortedRows.end(),
+              [this](int a, int b) { return precedes(a, b); });
+    filterRows();
+}
+
+void Wd14HistoryModel::filterRows()
+{
+    if (m_searchText.isEmpty()) {
+        m_visibleRows = m_sortedRows;
+        return;
+    }
+    m_visibleRows.clear();
+    m_visibleRows.reserve(m_sortedRows.size());
+    for (int row : std::as_const(m_sortedRows)) {
+        if (matchesSearch(row)) m_visibleRows.append(row);
+    }
+}
+
+bool Wd14HistoryModel::matchesSearch(int row)
 {
     if (m_searchText.isEmpty()) return true;
-    QString haystack = entry.imagePath + ' ' + QFileInfo(entry.settings.modelDir).fileName() + ' ' + entry.finalTags;
-    for (const Wd14TagScore &tag : entry.result.tags) haystack += ' ' + tag.tag;
-    return normalizedSearchText(haystack).contains(m_searchText);
-}
-
-void Wd14HistoryModel::requestThumbnail(const QString &path) const
-{
-    if (path.isEmpty() || m_pendingThumbnails.contains(path)) return;
-    m_pendingThumbnails.insert(path);
-    auto *self = const_cast<Wd14HistoryModel *>(this);
-    auto *watcher = new QFutureWatcher<QImage>(self);
-    connect(watcher, &QFutureWatcher<QImage>::finished, self,
-            [self, watcher, path]() {
-        const QImage image = watcher->result();
-        watcher->deleteLater();
-        self->m_pendingThumbnails.remove(path);
-        self->m_thumbnailCache.insert(path, image);
-        self->m_thumbnailLru.removeAll(path);
-        self->m_thumbnailLru.append(path);
-        while (self->m_thumbnailLru.size() > 128) {
-            self->m_thumbnailCache.remove(self->m_thumbnailLru.takeFirst());
-        }
-        for (int row = 0; row < self->m_visibleRows.size(); ++row) {
-            if (self->m_entries.at(self->m_visibleRows.at(row)).imagePath == path) {
-                emit self->dataChanged(self->index(row), self->index(row), {ThumbnailRole});
-            }
-        }
-    });
-    watcher->setFuture(QtConcurrent::run([path]() {
-        QImageReader reader(path);
-        reader.setAutoTransform(true);
-        const QSize original = reader.size();
-        if (original.isValid()) reader.setScaledSize(original.scaled(72, 72, Qt::KeepAspectRatioByExpanding));
-        return reader.read();
-    }));
+    QString &key = m_searchKeys[row];
+    if (key.isNull()) {
+        const auto &entry = m_entries.at(row);
+        QString text = entry.imagePath + ' ' + QFileInfo(entry.settings.modelDir).fileName() + ' ' + entry.finalTags;
+        for (const auto &tag : entry.result.tags) text += ' ' + tag.tag;
+        key = normalizedSearchText(std::move(text));
+    }
+    return key.contains(m_searchText);
 }
 
 Wd14HistoryDelegate::Wd14HistoryDelegate(QObject *parent)
@@ -326,21 +295,7 @@ void Wd14HistoryDelegate::paint(QPainter *painter, const QStyleOptionViewItem &o
     painter->drawRoundedRect(card, 7, 7);
 
     const QRect thumbRect(card.left() + 10, card.top() + 10, 72, 72);
-    const QImage thumbnail = index.data(Wd14HistoryModel::ThumbnailRole).value<QImage>();
-    QPainterPath clip;
-    clip.addRoundedRect(thumbRect, 6, 6);
-    painter->save();
-    painter->setClipPath(clip);
-    painter->fillRect(thumbRect, AppStyle::color("inputBg"));
-    if (!thumbnail.isNull()) {
-        const QImage scaled = thumbnail.scaled(thumbRect.size(), Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
-        const QPoint offset((scaled.width() - thumbRect.width()) / 2, (scaled.height() - thumbRect.height()) / 2);
-        painter->drawImage(thumbRect, scaled, QRect(offset, thumbRect.size()));
-    } else {
-        painter->setPen(AppStyle::color("placeholderText"));
-        painter->drawText(thumbRect, Qt::AlignCenter, index.data(Wd14HistoryModel::MissingImageRole).toBool() ? "图片已丢失" : "加载中");
-    }
-    painter->restore();
+    Wd14Thumbnails::paint(painter, thumbRect, index.data(Wd14HistoryModel::ThumbnailRole));
 
     const int textLeft = thumbRect.right() + 12;
     const int textWidth = card.right() - textLeft - 10;

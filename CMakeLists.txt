@@ -246,8 +246,12 @@ qt_add_executable(SD_LoRA_Manager
     tools/promptparserwidget.ui
     tools/wd14historymodel.h
     tools/wd14historymodel.cpp
+    tools/wd14tags.h
+    tools/wd14tags.cpp
     tools/wd14batchmodel.h
     tools/wd14batchmodel.cpp
+    tools/wd14thumbnails.h
+    tools/wd14thumbnails.cpp
     pages/launcherwidget.h
     pages/launcherwidget.cpp
     pages/launcherwidget.ui
@@ -308,6 +312,13 @@ if(BUILD_CORE_UTIL_TESTS)
         services/modelupdatecoordinator.cpp)
     target_include_directories(core_utils_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_link_libraries(core_utils_test PRIVATE Qt6::Core Qt6::Gui Qt6::Network Qt6::Concurrent app_i18n)
+    add_executable(wd14_models_test tests/wd14_models_test.cpp
+        tools/wd14batchmodel.cpp tools/wd14historymodel.cpp tools/wd14thumbnails.cpp
+        tools/wd14tags.cpp utils/tagutils.cpp utils/styleconstants.cpp)
+    target_include_directories(wd14_models_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/utils)
+    target_link_libraries(wd14_models_test PRIVATE Qt6::Widgets Qt6::Concurrent app_i18n)
+    add_test(NAME wd14_models_test COMMAND wd14_models_test)
+    set_tests_properties(wd14_models_test PROPERTIES TIMEOUT 30)
     foreach(group metadata matching scanner preview comfy tags archive paths_filters browser_urls inspection downloads folder_sync)
         add_test(NAME core_utils_${group} COMMAND core_utils_test ${group})
     endforeach()

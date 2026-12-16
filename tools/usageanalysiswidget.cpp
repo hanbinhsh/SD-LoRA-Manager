@@ -48,6 +48,20 @@
 #include <vector>
 
 namespace {
+// With the best-first comparator the heap root is the worst retained row.
+template<class T, class Better>
+void retainTop(QVector<T> &rows, int limit, T candidate, Better better)
+{
+    if (rows.size() == limit) {
+        if (!better(candidate, rows.front())) return;
+        std::pop_heap(rows.begin(), rows.end(), better);
+        rows.back() = std::move(candidate);
+    } else {
+        rows.append(std::move(candidate));
+    }
+    std::push_heap(rows.begin(), rows.end(), better);
+}
+
 class NumericTableItem : public QTableWidgetItem
 {
 public:
@@ -1464,17 +1478,17 @@ static void setCountShare(QTableWidget *table, int row, int column, int count, q
 void UsageAnalysisWidget::refreshTopModels()
 {
     QVector<const UsageAnalysisModel *> usedModels;
+    const auto better = [](const auto *a, const auto *b) {
+        if (a->usageCount != b->usageCount) return a->usageCount > b->usageCount;
+        return QString::localeAwareCompare(a->displayName, b->displayName) < 0;
+    };
     qint64 totalUsage = 0;
     for (const UsageAnalysisModel &model : std::as_const(analysisData.models)) {
-        if (model.usageCount > 0) usedModels.append(&model);
+        if (model.usageCount > 0) retainTop(usedModels, 20, &model, better);
         totalUsage += model.usageCount;
     }
 
-    std::partial_sort(usedModels.begin(), usedModels.begin() + qMin(20, usedModels.size()), usedModels.end(), [](const auto *a, const auto *b) {
-        if (a->usageCount != b->usageCount) return a->usageCount > b->usageCount;
-        return QString::localeAwareCompare(a->displayName, b->displayName) < 0;
-    });
-    if (usedModels.size() > 20) usedModels.resize(20);
+    std::sort_heap(usedModels.begin(), usedModels.end(), better);
 
     ui->tableTopUsed->setSortingEnabled(false);
     ui->tableTopUsed->clear();
@@ -1495,16 +1509,16 @@ void UsageAnalysisWidget::refreshTopModels()
 void UsageAnalysisWidget::refreshTopTags()
 {
     QVector<QPair<QString, int>> tagRows;
-    qint64 total = 0;
-    for (auto it = analysisData.positiveTagCounts.cbegin(); it != analysisData.positiveTagCounts.cend(); ++it) {
-        tagRows.append(qMakePair(it.key(), it.value()));
-        total += it.value();
-    }
-    std::partial_sort(tagRows.begin(), tagRows.begin() + qMin(20, tagRows.size()), tagRows.end(), [](const auto &a, const auto &b) {
+    const auto better = [](const auto &a, const auto &b) {
         if (a.second != b.second) return a.second > b.second;
         return QString::localeAwareCompare(a.first, b.first) < 0;
-    });
-    if (tagRows.size() > 20) tagRows.resize(20);
+    };
+    qint64 total = 0;
+    for (auto it = analysisData.positiveTagCounts.cbegin(); it != analysisData.positiveTagCounts.cend(); ++it) {
+        retainTop(tagRows, 20, qMakePair(it.key(), it.value()), better);
+        total += it.value();
+    }
+    std::sort_heap(tagRows.begin(), tagRows.end(), better);
     fillTopTable(ui->tableTopTags, tagRows, "Tag", total);
 }
 
@@ -1539,10 +1553,17 @@ void UsageAnalysisWidget::refreshDiskSpace()
 
     QMap<QString, qint64> folderBytes;
     QMap<QString, qint64> categoryBytes;
+    QVector<const UsageAnalysisModel*> sorted;
+    const auto better = [&bytesOf](const UsageAnalysisModel *a, const UsageAnalysisModel *b) {
+        const auto aSize = bytesOf(*a), bSize = bytesOf(*b);
+        if (aSize != bSize) return aSize > bSize;
+        return a->filePath < b->filePath;
+    };
     qint64 total = 0;
-    for (const UsageAnalysisModel &m : analysisData.models) {
+    for (const UsageAnalysisModel &m : std::as_const(analysisData.models)) {
         const qint64 b = bytesOf(m);
         if (b <= 0) continue;
+        retainTop(sorted, 50, &m, better);
         total += b;
         const QString folder = m.rootName.trimmed().isEmpty() ? "未分类" : m.rootName.trimmed();
         folderBytes[folder] += b;
@@ -1577,15 +1598,8 @@ void UsageAnalysisWidget::refreshDiskSpace()
                                      .arg(analysisData.models.size()));
 
     // 占用最大的模型 TopN。
-    QVector<const UsageAnalysisModel*> sorted;
-    sorted.reserve(analysisData.models.size());
-    for (const UsageAnalysisModel &m : analysisData.models) {
-        if (bytesOf(m) > 0) sorted.append(&m);
-    }
-    const int limit = qMin(50, sorted.size());
-    std::partial_sort(sorted.begin(), sorted.begin() + limit, sorted.end(), [&bytesOf](const UsageAnalysisModel *a, const UsageAnalysisModel *b) {
-        return bytesOf(*a) > bytesOf(*b);
-    });
+    std::sort_heap(sorted.begin(), sorted.end(), better);
+    const int limit = sorted.size();
 
     ui->tableLargestModels->setSortingEnabled(false);
     ui->tableLargestModels->clearContents();
@@ -2302,6 +2316,24 @@ void UsageAnalysisWidget::updateGraphDetailPanel()
     ui->tableGraphNeighbors->sortItems(2, Qt::DescendingOrder);
 }
 
+static bool hasMatchingModelFile(const QDir &dir, const QString &baseName)
+{
+    static const QStringList exts = {".safetensors", ".ckpt", ".pt", ".bin"};
+    for (const QString &ext : exts)
+        if (QFileInfo::exists(dir.filePath(baseName + ext))) return true;
+    return false;
+}
+
+static bool isModelMetadataFile(const QString &path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) return false;
+    const auto obj = QJsonDocument::fromJson(file.readAll()).object();
+    return obj.value("localOnly").toBool() || obj.value("localEdited").toBool()
+        || (obj.value("modelId").toInteger() > 0 && obj.value("id").toInteger() > 0)
+        || (obj.value("model").isObject() && (obj.value("trainedWords").isArray() || obj.value("files").isArray()));
+}
+
 void UsageAnalysisWidget::onScanCleanupClicked()
 {
     if (!ui->tableSpaceCleanup || !ui->lblCleanupStatus || !ui->btnScanCleanup) return;
@@ -2321,6 +2353,8 @@ void UsageAnalysisWidget::onScanCleanupClicked()
         QString displayName;
         qint64 bytes = 0;
         QString filePath;
+        QString baseName;
+        QDateTime modified;
         QString detailText;
     };
     struct CleanupScanOutput {
@@ -2350,6 +2384,8 @@ void UsageAnalysisWidget::onScanCleanupClicked()
             typeItem->setData(Qt::UserRole, e.filePath);
             typeItem->setData(Qt::UserRole + 1, e.isDuplicateModel);
             if (!e.isDuplicateModel) {
+                typeItem->setData(Qt::UserRole + 2, e.baseName);
+                typeItem->setData(Qt::UserRole + 3, e.modified);
                 typeItem->setFlags(typeItem->flags() | Qt::ItemIsUserCheckable);
                 typeItem->setCheckState(Qt::Checked);
                 typeItem->setForeground(AppStyle::color("warningYellow"));
@@ -2393,7 +2429,8 @@ void UsageAnalysisWidget::onScanCleanupClicked()
         QHash<QString, QVector<const UsageAnalysisModel *>> bySha;
         for (const UsageAnalysisModel &m : modelsCopy) {
             const QString sha = m.sha256.trimmed().toLower();
-            if (sha.length() >= 16) {
+            static const QRegularExpression fullSha(QStringLiteral("^[0-9a-f]{64}$"));
+            if (fullSha.match(sha).hasMatch()) {
                 bySha[sha].append(&m);
             }
         }
@@ -2423,14 +2460,6 @@ void UsageAnalysisWidget::onScanCleanupClicked()
         static const QRegularExpression previewRegex("^(.+)\\.preview(?:\\.\\d+)?\\.png$",
                                                      QRegularExpression::CaseInsensitiveOption);
 
-        auto hasMatchingModelFile = [](const QDir &dir, const QString &baseName) -> bool {
-            static const QStringList exts = {".safetensors", ".ckpt", ".pt", ".bin"};
-            for (const QString &ext : exts) {
-                if (QFileInfo::exists(dir.filePath(baseName + ext))) return true;
-            }
-            return false;
-        };
-
         for (const QString &root : rootsCopy) {
             if (root.trimmed().isEmpty() || !QDir(root).exists()) continue;
             QDirIterator dirIt(root, QStringList() << "*.json" << "*.preview.png" << "*.preview.*.png",
@@ -2441,6 +2470,7 @@ void UsageAnalysisWidget::onScanCleanupClicked()
                 visitedFiles.insert(path);
 
                 const QFileInfo fi(path);
+                if (fi.isSymLink()) continue;
                 const QString fileName = fi.fileName();
                 const QDir parentDir = fi.absoluteDir();
                 QString baseName;
@@ -2455,7 +2485,8 @@ void UsageAnalysisWidget::onScanCleanupClicked()
                         baseName = fileName.left(fileName.size() - 14);
                         if (baseName.endsWith(".safetensors", Qt::CaseInsensitive) ||
                             baseName.endsWith(".ckpt", Qt::CaseInsensitive) ||
-                            baseName.endsWith(".pt", Qt::CaseInsensitive)) {
+                            baseName.endsWith(".pt", Qt::CaseInsensitive) ||
+                            baseName.endsWith(".bin", Qt::CaseInsensitive)) {
                             baseName = QFileInfo(baseName).completeBaseName();
                         }
                     } else {
@@ -2469,12 +2500,15 @@ void UsageAnalysisWidget::onScanCleanupClicked()
 
                 if (baseName.isEmpty()) continue;
                 if (!hasMatchingModelFile(parentDir, baseName)) {
+                    if (fileName.endsWith(".json", Qt::CaseInsensitive) && !isModelMetadataFile(path)) continue;
                     CleanupEntry e;
                     e.isDuplicateModel = false;
                     e.typeLabel = AppText::tr("🧹 孤立附属文件");
                     e.displayName = fileName;
                     e.bytes = fi.size();
                     e.filePath = path;
+                    e.baseName = baseName;
+                    e.modified = fi.lastModified();
                     e.detailText = AppText::tr("缺失模型本体 [%1.*] · %2").arg(baseName, path);
                     out.entries.append(e);
                     ++out.orphanCount;
@@ -2491,40 +2525,50 @@ void UsageAnalysisWidget::onDeleteOrphanFilesClicked()
 {
     if (!ui->tableSpaceCleanup) return;
 
-    QStringList targetPaths;
+    struct Target { QString path, baseName; QDateTime modified; qint64 size; };
+    QList<Target> targets;
     qint64 totalBytes = 0;
     for (int r = 0; r < ui->tableSpaceCleanup->rowCount(); ++r) {
         QTableWidgetItem *typeItem = ui->tableSpaceCleanup->item(r, 0);
         if (!typeItem || typeItem->data(Qt::UserRole + 1).toBool()) continue;
         if (typeItem->checkState() == Qt::Checked) {
             const QString path = typeItem->data(Qt::UserRole).toString();
-            if (!path.isEmpty() && QFileInfo::exists(path)) {
-                targetPaths.append(path);
-                totalBytes += QFileInfo(path).size();
+            if (auto *sizeItem = ui->tableSpaceCleanup->item(r, 2); !path.isEmpty() && sizeItem) {
+                const auto size = sizeItem->data(Qt::UserRole).toLongLong();
+                targets.append({path, typeItem->data(Qt::UserRole + 2).toString(),
+                                typeItem->data(Qt::UserRole + 3).toDateTime(), size});
+                totalBytes += size;
             }
         }
     }
-    if (targetPaths.isEmpty()) return;
+    if (targets.isEmpty()) return;
 
     const auto reply = QMessageBox::question(
         this,
         AppText::tr("确认清理孤立附属文件"),
         AppText::tr("确定要将已勾选的 %1 个孤立附属文件（共 %2）移至系统回收站吗？\n（仅清理已删除模型遗留的 .json 与 .preview.png 文件）")
-            .arg(targetPaths.size())
+            .arg(targets.size())
             .arg(humanSize(totalBytes)),
         QMessageBox::Yes | QMessageBox::No,
         QMessageBox::No);
     if (reply != QMessageBox::Yes) return;
 
     int removedCount = 0;
-    for (const QString &path : targetPaths) {
-        if (QFile::moveToTrash(path) || QFile::remove(path)) {
+    for (const auto &target : targets) {
+        const QFileInfo fi(target.path);
+        if (!fi.isFile() || fi.isSymLink() || fi.lastModified() != target.modified || fi.size() != target.size
+            || hasMatchingModelFile(fi.absoluteDir(), target.baseName)) continue;
+        if (QFile::moveToTrash(target.path)) {
             ++removedCount;
         }
     }
 
     onScanCleanupClicked();
     emit requestRefresh();
+    if (removedCount != targets.size())
+        QMessageBox::information(this, AppText::tr("提示"),
+                                 AppText::tr("已移至回收站：%1；跳过或失败：%2。未永久删除任何文件。")
+                                     .arg(removedCount).arg(targets.size() - removedCount));
     if (ui->lblCleanupStatus) {
         ui->lblCleanupStatus->setText(AppText::tr("已清理 %1 个孤立附属文件。").arg(removedCount));
     }

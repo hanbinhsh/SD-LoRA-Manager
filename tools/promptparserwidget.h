@@ -9,6 +9,7 @@
 #include <QHash>
 #include <QFutureWatcher>
 #include <QMap>
+#include <QSharedPointer>
 #include <QString>
 #include <QStringList>
 #include <QVector>
@@ -21,6 +22,7 @@ class PromptParserWidget;
 class QLabel;
 class QListWidget;
 class QProcess;
+class QTemporaryDir;
 
 class PromptParserWidget : public QWidget
 {
@@ -61,11 +63,12 @@ private:
     bool m_wd14HistoryLoaded = false;
     QVector<Wd14HistoryEntry> m_pendingWd14HistoryEntries;
     Wd14RenderSettings m_activeWd14Settings;
-    Wd14RenderSettings m_activeWd14BatchSettings;
+    Wd14TagRenderer m_wd14BatchRenderer;
     Wd14BatchModel *m_wd14BatchModel = nullptr;
     QFutureWatcher<QVector<Wd14BatchItem>> *m_wd14BatchScanWatcher = nullptr;
     QByteArray m_wd14BatchStdoutBuffer;
-    QString m_wd14BatchManifestPath;
+    QSharedPointer<QTemporaryDir> m_wd14BatchDir;
+    QFutureWatcher<Wd14BatchPlan> *m_wd14BatchPreparation = nullptr;
     QString m_wd14BatchFatalError;
     QString m_activeWd14BatchPrefix;
     QString m_activeWd14BatchSuffix;
@@ -109,13 +112,11 @@ private:
     QString selectedPythonPath() const;
     void updateWd14ThresholdFromSlider(int value);
     void updateWd14ThresholdFromSpin(double value);
-    void applyWd14Result(const Wd14InferenceResult &result, const Wd14RenderSettings *settings = nullptr);
+    void applyWd14Result(const Wd14InferenceResult &result, const Wd14RenderSettings &settings);
     void updateWd14MemoryLabel(quint64 totalBytes, quint64 availableBytes);
     Wd14InferenceResult parseWd14ProcessOutput(const QByteArray &stdoutBytes, const QByteArray &stderrBytes, int exitCode) const;
     void loadWd14TagUsageCounts();
     void updateWd14TagUsageColumn();
-    QString formatWd14Tag(const QString &tag, const Wd14RenderSettings *settings = nullptr) const;
-    QStringList splitWd14TagList(const QString &text) const;
     Wd14RenderSettings currentWd14Settings() const;
     QString wd14HistoryPath() const;
     void loadWd14History();
@@ -133,7 +134,8 @@ private:
     void startWd14Batch(bool retryOnly = false);
     void stopWd14Batch();
     void clearWd14Batch();
-    void setWd14BatchRunning(bool running);
+    void updateWd14BatchControls();
+    void finishWd14Batch(const QString &message);
     void setWd14Status(const QString &text);
     void setWd14HistoryStatus(const QString &text);
     void setWd14BatchStatus(const QString &text);
@@ -145,9 +147,7 @@ private:
     void applyWd14BatchExistingPolicy();
     void processWd14BatchOutput();
     void processWd14BatchEvent(const QJsonObject &event);
-    QString renderWd14TagText(const Wd14InferenceResult &result, const Wd14RenderSettings &settings) const;
-    QString buildWd14BatchCaption(const QString &newTags, const QString &existingText = QString()) const;
-    bool writeWd14BatchTxt(Wd14BatchItem &item, const QString &newTags, QString *error);
+    void writeWd14BatchTxt(Wd14BatchItem &item, const QString &newTags);
 
     // 解析辅助函数
     void applyTagSortMode();                                       // 根据下拉框切换正/负面 tagflow 的排序

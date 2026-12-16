@@ -3,11 +3,12 @@
 
 #include <QAbstractListModel>
 #include <QHash>
-#include <QImage>
-#include <QSet>
 #include <QStringList>
 #include <QStyledItemDelegate>
 #include <QVector>
+#include <functional>
+
+class Wd14Thumbnails;
 
 enum class Wd14BatchStatus {
     Waiting,
@@ -28,11 +29,35 @@ struct Wd14BatchItem
     QString error;
     int tagCount = 0;
     double elapsedSec = 0.0;
+    bool txtExists = false;
 };
 
-#include <functional>
+struct Wd14BatchCounts
+{
+    int waiting = 0;
+    int running = 0;
+    int success = 0;
+    int skipped = 0;
+    int failed = 0;
+    int stopped = 0;
+    int completed() const { return success + skipped + failed; }
+    int remaining() const { return waiting + running + stopped; }
+    bool canRetry() const { return waiting || failed || stopped; }
+    void add(Wd14BatchStatus status, int delta = 1);
+};
+
+struct Wd14BatchPlan
+{
+    QVector<int> pending;
+    QVector<int> skipped;
+    QString error;
+};
+
 QVector<Wd14BatchItem> scanWd14BatchFolder(const QString &folder, bool recursive,
                                           const std::function<void(int)> &progress = {});
+Wd14BatchPlan prepareWd14Batch(const QVector<Wd14BatchItem> &items, const QString &manifestPath,
+                               bool skipExisting, bool retry, const std::function<bool(int)> &progress = {});
+Wd14BatchStatus saveWd14Caption(const QString &path, const QString &caption, bool skipExisting, QString &error);
 QString wd14BatchStatusText(Wd14BatchStatus status);
 
 class Wd14BatchModel final : public QAbstractListModel
@@ -53,21 +78,22 @@ public:
     void setItems(QVector<Wd14BatchItem> items);
     void clear();
     const Wd14BatchItem *itemAt(int row) const;
-    QVector<Wd14BatchItem> &items();
     const QVector<Wd14BatchItem> &items() const;
     int rowForPath(const QString &path) const;
-    void notifyRow(int row);
-    void notifyAll();
+    const Wd14BatchCounts &counts() const { return m_counts; }
+    void applyExistingPolicy(bool skipExisting);
+    void applyPlan(const Wd14BatchPlan &plan);
+    void markRunning();
+    void finishPending(bool stopped, const QString &error);
+    void setResult(int row, Wd14BatchItem result);
 
 private:
-    void rebuildPathRows();
-    void requestThumbnail(const QString &path) const;
+    void notifyAll();
 
     QVector<Wd14BatchItem> m_items;
     QHash<QString, int> m_pathRows;
-    mutable QHash<QString, QImage> m_thumbnailCache;
-    mutable QStringList m_thumbnailLru;
-    mutable QSet<QString> m_pendingThumbnails;
+    Wd14BatchCounts m_counts;
+    Wd14Thumbnails *const m_thumbnails;
 };
 
 class Wd14BatchDelegate final : public QStyledItemDelegate
