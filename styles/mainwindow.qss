@@ -310,7 +310,7 @@ QWidget#DownloadsPage QTableWidget#tableHealth QScrollBar::sub-page {
     background: transparent;
 }
 
-#textUserPrompt, #textImgPrompt, #textImgNegPrompt, #scrollAreaGalleryPromptTags {
+#textUserPrompt, #textImgPrompt, #textImgNegPrompt, #scrollAreaGalleryPromptTags, #scrollAreaDetailPosTags, #scrollAreaDetailNegTags {
     background-color: @rgba(black, 30);
     border: 1px solid @groupBorder;
     border-radius: 4px;
@@ -318,8 +318,13 @@ QWidget#DownloadsPage QTableWidget#tableHealth QScrollBar::sub-page {
     color: @bodyText;
 }
 
-#galleryPromptTagsContent, #galleryParamsChipContainer {
+#galleryPromptTagsContent, #galleryParamsChipContainer, #detailPosTagContainer, #detailNegTagContainer, #triggerHeaderRow {
     background-color: transparent;
+}
+#triggerHeaderRow #label_TriggerTitle {
+    border-bottom: none;
+    margin-top: 0px;
+    padding-bottom: 0px;
 }
 
 #lblGalleryPosTitle, #lblGalleryNegTitle, #lblGalleryParamsTitle {

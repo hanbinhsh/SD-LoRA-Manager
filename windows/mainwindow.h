@@ -77,6 +77,7 @@ class MetadataSyncService;
 class ModelUpdateCoordinator;
 class TranslationDictionaryService;
 class HeroBlurController;
+class TagFlowWidget;
 
 class MainWindow : public QMainWindow
 {
@@ -316,6 +317,26 @@ private:
     void onToggleModelBodyExpandClicked();
     void onCopyModelBodyClicked();
     bool modelBodyExpanded = false;
+    void setupDetailTagViewToolbars();
+    void setDetailPromptTagViewActive(bool tagView);
+    void updateDetailPromptTagView();
+    void applyDetailPromptSortMode();
+    void setDetailTriggerTagViewActive(bool tagView);
+    void applyDetailTriggerSortMode();
+    void refreshDetailTagTranslationMaps();
+    TagFlowWidget *detailPosTagWidget = nullptr;
+    TagFlowWidget *detailNegTagWidget = nullptr;
+    bool detailPromptTagViewActive = false;
+    QString detailCurrentPrompt;
+    QString detailCurrentNegPrompt;
+    QStringList detailPosTagOrder;
+    QStringList detailNegTagOrder;
+    bool detailTriggerTagViewActive = false;
+    struct DetailTriggerTagEntry {
+        QPointer<TagFlowWidget> widget;
+        QStringList order;
+    };
+    QList<DetailTriggerTagEntry> detailTriggerTagEntries;
     void beginGalleryBuild(const ModelMeta &meta);
     void buildGalleryBatch();
     void addGalleryThumbButton(const ModelMeta &meta, int index, const QString &modelDir, const QString &baseName);

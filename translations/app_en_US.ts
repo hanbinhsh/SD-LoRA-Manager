@@ -6918,5 +6918,17 @@ Permanently delete the %1 selected file(s)?
       <source>收起</source>
       <translation>Collapse</translation>
     </message>
+    <message>
+      <source>全选当前触发词 Tag</source>
+      <translation>Select all current trigger word tags</translation>
+    </message>
+    <message>
+      <source>复制选中的触发词，未选中时复制整组</source>
+      <translation>Copy selected trigger words, or the entire group if none selected</translation>
+    </message>
+    <message>
+      <source>已复制选中的触发词！</source>
+      <translation>Copied selected trigger words!</translation>
+    </message>
   </context>
 </TS>

@@ -6212,5 +6212,17 @@ SHA256: %4</translation>
       <source>收起</source>
       <translation>收起</translation>
     </message>
+    <message>
+      <source>全选当前触发词 Tag</source>
+      <translation>全选当前触发词 Tag</translation>
+    </message>
+    <message>
+      <source>复制选中的触发词，未选中时复制整组</source>
+      <translation>复制选中的触发词，未选中时复制整组</translation>
+    </message>
+    <message>
+      <source>已复制选中的触发词！</source>
+      <translation>已复制选中的触发词！</translation>
+    </message>
   </context>
 </TS>

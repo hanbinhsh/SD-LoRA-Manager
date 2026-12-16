@@ -220,6 +220,10 @@ public:
         return set;
     }
 
+    QString selectedTagsClipboardText() const {
+        return clipboardTextForVisibleTags(true);
+    }
+
     void clearSelectedTags() {
         bool changed = false;
         for (auto &tag : m_allTags) {

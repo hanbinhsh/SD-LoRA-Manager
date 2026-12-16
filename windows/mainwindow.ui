@@ -856,7 +856,7 @@
                                </widget>
                               </item>
                               <item>
-                               <widget class="QTextBrowser" name="textImgPrompt">
+                               <widget class="QStackedWidget" name="detailPosPromptStack">
                                 <property name="minimumSize">
                                  <size>
                                   <width>0</width>
@@ -869,9 +869,86 @@
                                   <height>250</height>
                                  </size>
                                 </property>
-                                <property name="placeholderText">
-                                 <string>点击上方图片查看提示词...</string>
+                                <property name="currentIndex">
+                                 <number>0</number>
                                 </property>
+                                <widget class="QWidget" name="pageDetailPosText">
+                                 <layout class="QVBoxLayout" name="layoutDetailPosText">
+                                  <property name="spacing">
+                                   <number>0</number>
+                                  </property>
+                                  <property name="leftMargin">
+                                   <number>0</number>
+                                  </property>
+                                  <property name="topMargin">
+                                   <number>0</number>
+                                  </property>
+                                  <property name="rightMargin">
+                                   <number>0</number>
+                                  </property>
+                                  <property name="bottomMargin">
+                                   <number>0</number>
+                                  </property>
+                                  <item>
+                                   <widget class="QTextBrowser" name="textImgPrompt">
+                                    <property name="placeholderText">
+                                     <string>点击上方图片查看提示词...</string>
+                                    </property>
+                                   </widget>
+                                  </item>
+                                 </layout>
+                                </widget>
+                                <widget class="QWidget" name="pageDetailPosTags">
+                                 <layout class="QVBoxLayout" name="layoutDetailPosTagsPage">
+                                  <property name="spacing">
+                                   <number>0</number>
+                                  </property>
+                                  <property name="leftMargin">
+                                   <number>0</number>
+                                  </property>
+                                  <property name="topMargin">
+                                   <number>0</number>
+                                  </property>
+                                  <property name="rightMargin">
+                                   <number>0</number>
+                                  </property>
+                                  <property name="bottomMargin">
+                                   <number>0</number>
+                                  </property>
+                                  <item>
+                                   <widget class="QScrollArea" name="scrollAreaDetailPosTags">
+                                    <property name="frameShape">
+                                     <enum>QFrame::Shape::NoFrame</enum>
+                                    </property>
+                                    <property name="horizontalScrollBarPolicy">
+                                     <enum>Qt::ScrollBarPolicy::ScrollBarAlwaysOff</enum>
+                                    </property>
+                                    <property name="widgetResizable">
+                                     <bool>true</bool>
+                                    </property>
+                                    <widget class="QWidget" name="detailPosTagContainer">
+                                     <layout class="QVBoxLayout" name="layoutDetailPosTags">
+                                      <property name="spacing">
+                                       <number>0</number>
+                                      </property>
+                                      <property name="leftMargin">
+                                       <number>0</number>
+                                      </property>
+                                      <property name="topMargin">
+                                       <number>0</number>
+                                      </property>
+                                      <property name="rightMargin">
+                                       <number>0</number>
+                                      </property>
+                                      <property name="bottomMargin">
+                                       <number>0</number>
+                                      </property>
+                                     </layout>
+                                    </widget>
+                                   </widget>
+                                  </item>
+                                 </layout>
+                                </widget>
                                </widget>
                               </item>
                              </layout>
@@ -901,7 +978,7 @@
                                </widget>
                               </item>
                               <item>
-                               <widget class="QTextBrowser" name="textImgNegPrompt">
+                               <widget class="QStackedWidget" name="detailNegPromptStack">
                                 <property name="minimumSize">
                                  <size>
                                   <width>0</width>
@@ -914,12 +991,266 @@
                                   <height>250</height>
                                  </size>
                                 </property>
-                                <property name="placeholderText">
-                                 <string>点击上方图片查看提示词...</string>
+                                <property name="currentIndex">
+                                 <number>0</number>
                                 </property>
+                                <widget class="QWidget" name="pageDetailNegText">
+                                 <layout class="QVBoxLayout" name="layoutDetailNegText">
+                                  <property name="spacing">
+                                   <number>0</number>
+                                  </property>
+                                  <property name="leftMargin">
+                                   <number>0</number>
+                                  </property>
+                                  <property name="topMargin">
+                                   <number>0</number>
+                                  </property>
+                                  <property name="rightMargin">
+                                   <number>0</number>
+                                  </property>
+                                  <property name="bottomMargin">
+                                   <number>0</number>
+                                  </property>
+                                  <item>
+                                   <widget class="QTextBrowser" name="textImgNegPrompt">
+                                    <property name="placeholderText">
+                                     <string>点击上方图片查看提示词...</string>
+                                    </property>
+                                   </widget>
+                                  </item>
+                                 </layout>
+                                </widget>
+                                <widget class="QWidget" name="pageDetailNegTags">
+                                 <layout class="QVBoxLayout" name="layoutDetailNegTagsPage">
+                                  <property name="spacing">
+                                   <number>0</number>
+                                  </property>
+                                  <property name="leftMargin">
+                                   <number>0</number>
+                                  </property>
+                                  <property name="topMargin">
+                                   <number>0</number>
+                                  </property>
+                                  <property name="rightMargin">
+                                   <number>0</number>
+                                  </property>
+                                  <property name="bottomMargin">
+                                   <number>0</number>
+                                  </property>
+                                  <item>
+                                   <widget class="QScrollArea" name="scrollAreaDetailNegTags">
+                                    <property name="frameShape">
+                                     <enum>QFrame::Shape::NoFrame</enum>
+                                    </property>
+                                    <property name="horizontalScrollBarPolicy">
+                                     <enum>Qt::ScrollBarPolicy::ScrollBarAlwaysOff</enum>
+                                    </property>
+                                    <property name="widgetResizable">
+                                     <bool>true</bool>
+                                    </property>
+                                    <widget class="QWidget" name="detailNegTagContainer">
+                                     <layout class="QVBoxLayout" name="layoutDetailNegTags">
+                                      <property name="spacing">
+                                       <number>0</number>
+                                      </property>
+                                      <property name="leftMargin">
+                                       <number>0</number>
+                                      </property>
+                                      <property name="topMargin">
+                                       <number>0</number>
+                                      </property>
+                                      <property name="rightMargin">
+                                       <number>0</number>
+                                      </property>
+                                      <property name="bottomMargin">
+                                       <number>0</number>
+                                      </property>
+                                     </layout>
+                                    </widget>
+                                   </widget>
+                                  </item>
+                                 </layout>
+                                </widget>
                                </widget>
                               </item>
                              </layout>
+                            </item>
+                           </layout>
+                          </item>
+                          <item>
+                           <layout class="QHBoxLayout" name="layoutDetailPromptToolbar">
+                            <property name="spacing">
+                             <number>6</number>
+                            </property>
+                            <item>
+                             <widget class="QComboBox" name="comboDetailPromptSortMode">
+                              <property name="minimumSize">
+                               <size>
+                                <width>100</width>
+                                <height>26</height>
+                               </size>
+                              </property>
+                              <property name="maximumSize">
+                               <size>
+                                <width>130</width>
+                                <height>26</height>
+                               </size>
+                              </property>
+                              <property name="toolTip">
+                               <string>Tag 排序方式</string>
+                              </property>
+                              <item>
+                               <property name="text">
+                                <string>提示词顺序</string>
+                               </property>
+                              </item>
+                              <item>
+                               <property name="text">
+                                <string>使用次数</string>
+                               </property>
+                              </item>
+                              <item>
+                               <property name="text">
+                                <string>字母序</string>
+                               </property>
+                              </item>
+                              <item>
+                               <property name="text">
+                                <string>类别</string>
+                               </property>
+                              </item>
+                             </widget>
+                            </item>
+                            <item>
+                             <widget class="QPushButton" name="btnDetailPromptTranslate">
+                              <property name="minimumSize">
+                               <size>
+                                <width>28</width>
+                                <height>26</height>
+                               </size>
+                              </property>
+                              <property name="maximumSize">
+                               <size>
+                                <width>28</width>
+                                <height>26</height>
+                               </size>
+                              </property>
+                              <property name="cursor">
+                               <cursorShape>PointingHandCursor</cursorShape>
+                              </property>
+                              <property name="toolTip">
+                               <string>显示/隐藏 Tag 翻译</string>
+                              </property>
+                              <property name="text">
+                               <string>文</string>
+                              </property>
+                              <property name="checkable">
+                               <bool>true</bool>
+                              </property>
+                              <property name="class" stdset="0">
+                               <string>copyBtn</string>
+                              </property>
+                             </widget>
+                            </item>
+                            <item>
+                             <widget class="QPushButton" name="btnDetailPromptSelectAll">
+                              <property name="minimumSize">
+                               <size>
+                                <width>44</width>
+                                <height>26</height>
+                               </size>
+                              </property>
+                              <property name="maximumSize">
+                               <size>
+                                <width>44</width>
+                                <height>26</height>
+                               </size>
+                              </property>
+                              <property name="cursor">
+                               <cursorShape>PointingHandCursor</cursorShape>
+                              </property>
+                              <property name="toolTip">
+                               <string>全选当前提示词 Tag</string>
+                              </property>
+                              <property name="text">
+                               <string>全选</string>
+                              </property>
+                              <property name="class" stdset="0">
+                               <string>copyBtn</string>
+                              </property>
+                             </widget>
+                            </item>
+                            <item>
+                             <widget class="QPushButton" name="btnDetailPromptDeselect">
+                              <property name="minimumSize">
+                               <size>
+                                <width>28</width>
+                                <height>26</height>
+                               </size>
+                              </property>
+                              <property name="maximumSize">
+                               <size>
+                                <width>28</width>
+                                <height>26</height>
+                               </size>
+                              </property>
+                              <property name="cursor">
+                               <cursorShape>PointingHandCursor</cursorShape>
+                              </property>
+                              <property name="toolTip">
+                               <string>取消选中的 Tag</string>
+                              </property>
+                              <property name="text">
+                               <string>×</string>
+                              </property>
+                              <property name="class" stdset="0">
+                               <string>copyBtn</string>
+                              </property>
+                             </widget>
+                            </item>
+                            <item>
+                             <spacer name="spacerDetailPromptToolbar">
+                              <property name="orientation">
+                               <enum>Qt::Orientation::Horizontal</enum>
+                              </property>
+                              <property name="sizeHint" stdset="0">
+                               <size>
+                                <width>40</width>
+                                <height>20</height>
+                               </size>
+                              </property>
+                             </spacer>
+                            </item>
+                            <item>
+                             <widget class="QPushButton" name="btnDetailPromptToggle">
+                              <property name="minimumSize">
+                               <size>
+                                <width>46</width>
+                                <height>26</height>
+                               </size>
+                              </property>
+                              <property name="maximumSize">
+                               <size>
+                                <width>58</width>
+                                <height>26</height>
+                               </size>
+                              </property>
+                              <property name="cursor">
+                               <cursorShape>PointingHandCursor</cursorShape>
+                              </property>
+                              <property name="toolTip">
+                               <string>在文本视图与标签视图之间切换</string>
+                              </property>
+                              <property name="text">
+                               <string>标签</string>
+                              </property>
+                              <property name="checkable">
+                               <bool>true</bool>
+                              </property>
+                              <property name="class" stdset="0">
+                               <string>copyBtn</string>
+                              </property>
+                             </widget>
                             </item>
                            </layout>
                           </item>
@@ -955,25 +1286,216 @@
                           <item>
                            <layout class="QVBoxLayout" name="verticalLayout_8" stretch="0,0,0">
                             <item>
-                             <widget class="QLabel" name="label_TriggerTitle">
+                             <widget class="QWidget" name="triggerHeaderRow" native="true">
                               <property name="minimumSize">
                                <size>
                                 <width>0</width>
-                                <height>40</height>
+                                <height>36</height>
                                </size>
                               </property>
                               <property name="maximumSize">
                                <size>
                                 <width>16777215</width>
-                                <height>40</height>
+                                <height>36</height>
                                </size>
                               </property>
-                              <property name="text">
-                               <string>TRIGGER WORDS / 触发词</string>
-                              </property>
-                              <property name="class" stdset="0">
-                               <string>sectionTitle</string>
-                              </property>
+                              <layout class="QHBoxLayout" name="layoutTriggerHeader">
+                               <property name="spacing">
+                                <number>6</number>
+                               </property>
+                               <property name="leftMargin">
+                                <number>0</number>
+                               </property>
+                               <property name="topMargin">
+                                <number>0</number>
+                               </property>
+                               <property name="rightMargin">
+                                <number>0</number>
+                               </property>
+                               <property name="bottomMargin">
+                                <number>0</number>
+                               </property>
+                               <item>
+                                <widget class="QLabel" name="label_TriggerTitle">
+                                 <property name="text">
+                                  <string>TRIGGER WORDS / 触发词</string>
+                                 </property>
+                                 <property name="class" stdset="0">
+                                  <string>sectionTitle</string>
+                                 </property>
+                                </widget>
+                               </item>
+                               <item>
+                                <spacer name="horizontalSpacerTriggerHeader">
+                                 <property name="orientation">
+                                  <enum>Qt::Orientation::Horizontal</enum>
+                                 </property>
+                                 <property name="sizeHint" stdset="0">
+                                  <size>
+                                   <width>40</width>
+                                   <height>20</height>
+                                  </size>
+                                 </property>
+                                </spacer>
+                               </item>
+                               <item>
+                                <widget class="QComboBox" name="comboTriggerSortMode">
+                                 <property name="minimumSize">
+                                  <size>
+                                   <width>100</width>
+                                   <height>26</height>
+                                  </size>
+                                 </property>
+                                 <property name="maximumSize">
+                                  <size>
+                                   <width>130</width>
+                                   <height>26</height>
+                                  </size>
+                                 </property>
+                                 <property name="toolTip">
+                                  <string>Tag 排序方式</string>
+                                 </property>
+                                 <item>
+                                  <property name="text">
+                                   <string>提示词顺序</string>
+                                  </property>
+                                 </item>
+                                 <item>
+                                  <property name="text">
+                                   <string>使用次数</string>
+                                  </property>
+                                 </item>
+                                 <item>
+                                  <property name="text">
+                                   <string>字母序</string>
+                                  </property>
+                                 </item>
+                                 <item>
+                                  <property name="text">
+                                   <string>类别</string>
+                                  </property>
+                                 </item>
+                                </widget>
+                               </item>
+                               <item>
+                                <widget class="QPushButton" name="btnTriggerTranslate">
+                                 <property name="minimumSize">
+                                  <size>
+                                   <width>28</width>
+                                   <height>26</height>
+                                  </size>
+                                 </property>
+                                 <property name="maximumSize">
+                                  <size>
+                                   <width>28</width>
+                                   <height>26</height>
+                                  </size>
+                                 </property>
+                                 <property name="cursor">
+                                  <cursorShape>PointingHandCursor</cursorShape>
+                                 </property>
+                                 <property name="toolTip">
+                                  <string>显示/隐藏 Tag 翻译</string>
+                                 </property>
+                                 <property name="text">
+                                  <string>文</string>
+                                 </property>
+                                 <property name="checkable">
+                                  <bool>true</bool>
+                                 </property>
+                                 <property name="class" stdset="0">
+                                  <string>copyBtn</string>
+                                 </property>
+                                </widget>
+                               </item>
+                               <item>
+                                <widget class="QPushButton" name="btnTriggerSelectAll">
+                                 <property name="minimumSize">
+                                  <size>
+                                   <width>44</width>
+                                   <height>26</height>
+                                  </size>
+                                 </property>
+                                 <property name="maximumSize">
+                                  <size>
+                                   <width>44</width>
+                                   <height>26</height>
+                                  </size>
+                                 </property>
+                                 <property name="cursor">
+                                  <cursorShape>PointingHandCursor</cursorShape>
+                                 </property>
+                                 <property name="toolTip">
+                                  <string>全选当前触发词 Tag</string>
+                                 </property>
+                                 <property name="text">
+                                  <string>全选</string>
+                                 </property>
+                                 <property name="class" stdset="0">
+                                  <string>copyBtn</string>
+                                 </property>
+                                </widget>
+                               </item>
+                               <item>
+                                <widget class="QPushButton" name="btnTriggerDeselect">
+                                 <property name="minimumSize">
+                                  <size>
+                                   <width>28</width>
+                                   <height>26</height>
+                                  </size>
+                                 </property>
+                                 <property name="maximumSize">
+                                  <size>
+                                   <width>28</width>
+                                   <height>26</height>
+                                  </size>
+                                 </property>
+                                 <property name="cursor">
+                                  <cursorShape>PointingHandCursor</cursorShape>
+                                 </property>
+                                 <property name="toolTip">
+                                  <string>取消选中的 Tag</string>
+                                 </property>
+                                 <property name="text">
+                                  <string>×</string>
+                                 </property>
+                                 <property name="class" stdset="0">
+                                  <string>copyBtn</string>
+                                 </property>
+                                </widget>
+                               </item>
+                               <item>
+                                <widget class="QPushButton" name="btnTriggerViewToggle">
+                                 <property name="minimumSize">
+                                  <size>
+                                   <width>46</width>
+                                   <height>26</height>
+                                  </size>
+                                 </property>
+                                 <property name="maximumSize">
+                                  <size>
+                                   <width>58</width>
+                                   <height>26</height>
+                                  </size>
+                                 </property>
+                                 <property name="cursor">
+                                  <cursorShape>PointingHandCursor</cursorShape>
+                                 </property>
+                                 <property name="toolTip">
+                                  <string>在文本视图与标签视图之间切换</string>
+                                 </property>
+                                 <property name="text">
+                                  <string>标签</string>
+                                 </property>
+                                 <property name="checkable">
+                                  <bool>true</bool>
+                                 </property>
+                                 <property name="class" stdset="0">
+                                  <string>copyBtn</string>
+                                 </property>
+                                </widget>
+                               </item>
+                              </layout>
                              </widget>
                             </item>
                             <item>

@@ -1571,6 +1571,10 @@
     "zh_CN": "全选当前提示词 Tag",
     "en_US": "Select all prompt tags"
   },
+  "全选当前触发词 Tag": {
+    "zh_CN": "全选当前触发词 Tag",
+    "en_US": "Select all current trigger word tags"
+  },
   "全部": {
     "zh_CN": "全部",
     "en_US": "All"
@@ -2399,6 +2403,10 @@
     "zh_CN": "复制选中 Tags",
     "en_US": "Copy selected tags"
   },
+  "复制选中的触发词，未选中时复制整组": {
+    "zh_CN": "复制选中的触发词，未选中时复制整组",
+    "en_US": "Copy selected trigger words, or the entire group if none selected"
+  },
   "复制选中行": {
     "zh_CN": "复制选中行",
     "en_US": "Copy selected rows"
@@ -2686,6 +2694,10 @@
   "已复制选中的简介文本。": {
     "zh_CN": "已复制选中的简介文本。",
     "en_US": "Selected description text copied."
+  },
+  "已复制选中的触发词！": {
+    "zh_CN": "已复制选中的触发词！",
+    "en_US": "Copied selected trigger words!"
   },
   "已多选 %1 个节点: %2": {
     "zh_CN": "已多选 %1 个节点: %2",

@@ -110,6 +110,7 @@
 #include "services/heroblurcontroller.h"
 #include "widgets/flowlayout.h"
 #include "widgets/highlightitemdelegate.h"
+#include "widgets/tagflowwidget.h"
 
 namespace {
 QVector<TagTranslationSource> buildTagTranslationSources(const QStringList &paths,
@@ -407,6 +408,7 @@ MainWindow::MainWindow(QWidget *parent)
     ui->textModelBody->setOpenExternalLinks(true);
     ui->textDescription->setOpenExternalLinks(true);
     applyDescriptionDocumentCss();
+    setupDetailTagViewToolbars();
     connect(ui->btnEditUserNote, &QPushButton::clicked, this, [this]() {
         if (QListWidgetItem *item = ui->modelList->currentItem(); isModelListItem(item)) {
             openModelNoteDialog(item);
@@ -1307,6 +1309,15 @@ void MainWindow::updateDetailView(const ModelMeta &meta)
 
     if (!meta.images.isEmpty()) {
         onGalleryImageClicked(0);
+    } else {
+        detailCurrentPrompt.clear();
+        detailCurrentNegPrompt.clear();
+        detailPosTagOrder.clear();
+        detailNegTagOrder.clear();
+        ui->textImgPrompt->clear();
+        ui->textImgNegPrompt->clear();
+        if (detailPosTagWidget) detailPosTagWidget->setData({});
+        if (detailNegTagWidget) detailNegTagWidget->setData({});
     }
 
     QTimer::singleShot(0, this, [this, meta](){
@@ -1530,8 +1541,13 @@ void MainWindow::onGalleryImageClicked(int index)
     const ImageInfo &img = currentMeta.images[index];
 
     // 1. 更新 Prompt 显示
+    detailCurrentPrompt = img.prompt;
+    detailCurrentNegPrompt = img.negativePrompt;
     ui->textImgPrompt->setPlainText(img.prompt.isEmpty() ? "No positive prompt." : img.prompt);
     ui->textImgNegPrompt->setPlainText(img.negativePrompt.isEmpty() ? "No negative prompt." : img.negativePrompt);
+    if (detailPromptTagViewActive) {
+        updateDetailPromptTagView();
+    }
 
     // === 动态获取模型所在的子目录 ===
     QString currentBaseName;
@@ -1604,6 +1620,7 @@ void MainWindow::refreshTriggerWordsPanel(const ModelMeta &meta)
 {
     if (!ui || !ui->layoutTriggerStack) return;
 
+    detailTriggerTagEntries.clear();
     clearLayout(ui->layoutTriggerStack);
 
     const QString modelNoteKey = meta.filePath.isEmpty() ? QString() : QFileInfo(meta.filePath).absoluteFilePath();
@@ -1623,24 +1640,77 @@ void MainWindow::refreshTriggerWordsPanel(const ModelMeta &meta)
         rowLayout->setContentsMargins(0, 0, 0, 0);
         rowLayout->setSpacing(5);
 
-        QTextBrowser *tb = new QTextBrowser();
-        tb->setText(words);
-        tb->setFixedHeight(90);
-        tb->setStyleSheet(QString("QTextBrowser { border: 1px solid %1; border-radius: 8px; }").arg(accentColor));
-
         QPushButton *btnCopy = new QPushButton(AppText::tr("Copy"));
-        btnCopy->setFixedSize(60, 90);
         btnCopy->setCursor(Qt::PointingHandCursor);
         btnCopy->setProperty("class", "copyBtn");
 
-        connect(btnCopy, &QPushButton::clicked, this, [words, this]() {
-            QClipboard *clip = QGuiApplication::clipboard();
-            clip->setText(words);
-            ui->statusbar->showMessage(AppText::tr("Copied trigger words!"), 1500);
-        });
+        if (detailTriggerTagViewActive) {
+            QMap<QString, int> counts;
+            QStringList order;
+            TagUtils::collectPromptTagStats(words, optSplitOnNewline, counts, &order);
 
-        rowLayout->addWidget(tb);
-        rowLayout->addWidget(btnCopy);
+            const int boxHeight = counts.size() > 12 ? 120 : 90;
+            QScrollArea *scrollArea = new QScrollArea();
+            scrollArea->setFrameShape(QFrame::NoFrame);
+            scrollArea->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+            scrollArea->setWidgetResizable(true);
+            scrollArea->setFixedHeight(boxHeight);
+            const QColor bgTint = AppStyle::color("black");
+            scrollArea->setStyleSheet(
+                QStringLiteral("QScrollArea { background-color: rgba(%1,%2,%3,30); border: 1px solid %4; border-radius: 8px; padding: 4px; }")
+                    .arg(bgTint.red()).arg(bgTint.green()).arg(bgTint.blue()).arg(accentColor));
+            scrollArea->viewport()->setAutoFillBackground(false);
+
+            auto *tagWidget = new TagFlowWidget();
+            tagWidget->setPixmapCacheEnabled(false);
+            tagWidget->setAutoExpandOnScroll(true);
+            tagWidget->setEditingEnabled(false);
+            tagWidget->setShowCount(false);
+            tagWidget->setAttribute(Qt::WA_TranslucentBackground);
+            tagWidget->setTranslationMap(&translationMap);
+            tagWidget->setShowTranslation(ui->btnTriggerTranslate && ui->btnTriggerTranslate->isChecked());
+            tagWidget->setData(counts);
+            tagWidget->setGivenOrder(order);
+            scrollArea->setWidget(tagWidget);
+            scrollArea->viewport()->setAutoFillBackground(false);
+
+            detailTriggerTagEntries.append({tagWidget, order});
+
+            btnCopy->setFixedSize(60, boxHeight);
+            btnCopy->setToolTip(AppText::tr("复制选中的触发词，未选中时复制整组"));
+            connect(btnCopy, &QPushButton::clicked, this, [words, tagPtr = QPointer<TagFlowWidget>(tagWidget), this]() {
+                QString toCopy;
+                bool copiedSelected = false;
+                if (tagPtr) {
+                    toCopy = tagPtr->selectedTagsClipboardText().trimmed();
+                    copiedSelected = !toCopy.isEmpty();
+                }
+                if (toCopy.isEmpty()) toCopy = words;
+                QGuiApplication::clipboard()->setText(toCopy);
+                ui->statusbar->showMessage(
+                    copiedSelected ? AppText::tr("已复制选中的触发词！") : AppText::tr("Copied trigger words!"),
+                    1500);
+            });
+
+            rowLayout->addWidget(scrollArea);
+            rowLayout->addWidget(btnCopy);
+        } else {
+            QTextBrowser *tb = new QTextBrowser();
+            tb->setText(words);
+            tb->setFixedHeight(90);
+            tb->setStyleSheet(QString("QTextBrowser { border: 1px solid %1; border-radius: 8px; }").arg(accentColor));
+
+            btnCopy->setFixedSize(60, 90);
+            connect(btnCopy, &QPushButton::clicked, this, [words, this]() {
+                QClipboard *clip = QGuiApplication::clipboard();
+                clip->setText(words);
+                ui->statusbar->showMessage(AppText::tr("Copied trigger words!"), 1500);
+            });
+
+            rowLayout->addWidget(tb);
+            rowLayout->addWidget(btnCopy);
+        }
+
         outerLayout->addLayout(rowLayout);
         ui->layoutTriggerStack->addWidget(rowWidget);
     };
@@ -1657,6 +1727,10 @@ void MainWindow::refreshTriggerWordsPanel(const ModelMeta &meta)
     }
     for (const QString &words : customTriggerGroups) {
         addTriggerGroup(words, AppText::tr("Custom / 用户自定义"), AppStyle::CustomTriggerGreen());
+    }
+
+    if (detailTriggerTagViewActive) {
+        applyDetailTriggerSortMode();
     }
 
     ui->layoutTriggerStack->addStretch(1);
@@ -1709,8 +1783,15 @@ void MainWindow::clearDetailView()
     refreshModelAttributionPanel(ModelMeta());
     refreshModelUserNotePanel("");
 
+    detailCurrentPrompt.clear();
+    detailCurrentNegPrompt.clear();
+    detailPosTagOrder.clear();
+    detailNegTagOrder.clear();
+    detailTriggerTagEntries.clear();
     ui->textImgPrompt->clear();
     ui->textImgNegPrompt->clear();
+    if (detailPosTagWidget) detailPosTagWidget->setData({});
+    if (detailNegTagWidget) detailNegTagWidget->setData({});
     ui->lblImgParams->setText(AppText::tr("Resolution: -- | Steps: -- | CFG: --<br/>Sampler: -- | Seed: --"));
 
     ui->btnOpenUrl->setVisible(false);
@@ -3915,6 +3996,7 @@ void MainWindow::initServices()
                     if (tagBrowserWidget) tagBrowserWidget->setMergedTranslationMap(&translationMap);
                     if (userGalleryPage) userGalleryPage->setTranslationMap(&translationMap);
                     if (usageAnalysisWidget) usageAnalysisWidget->setTranslationMap(&translationMap);
+                    refreshDetailTagTranslationMaps();
                 }
                 qDebug() << "Loaded translation entries:" << translationMap.size()
                          << "from" << sourceFileCount << "CSV file(s)";
@@ -5743,6 +5825,11 @@ void MainWindow::refreshLoadedToolPageThemes()
     if (settingsPage) settingsPage->applyTheme();
     if (downloadsPage) downloadsPage->applyTheme();
     applyDescriptionDocumentCss();
+    if (detailPosTagWidget) detailPosTagWidget->update();
+    if (detailNegTagWidget) detailNegTagWidget->update();
+    if (!currentMeta.filePath.isEmpty()) {
+        refreshTriggerWordsPanel(currentMeta);
+    }
     if (ui->toolsTabWidget) {
         // West 标签条空白区背景靠 palette 决定，随主题重新着色。
         QPalette pal = ui->toolsTabWidget->palette();
@@ -6185,6 +6272,216 @@ void MainWindow::onCopyModelBodyClicked()
     }
     QGuiApplication::clipboard()->setText(plain);
     ui->statusbar->showMessage(AppText::tr("已复制网页正文文本。"), 2000);
+}
+
+void MainWindow::setupDetailTagViewToolbars()
+{
+    if (!ui) return;
+
+    if (!detailPosTagWidget && ui->detailPosTagContainer && ui->layoutDetailPosTags) {
+        detailPosTagWidget = new TagFlowWidget(ui->detailPosTagContainer);
+        detailPosTagWidget->setPixmapCacheEnabled(false);
+        detailPosTagWidget->setAutoExpandOnScroll(true);
+        detailPosTagWidget->setObjectName(QStringLiteral("detailPosTagWidget"));
+        detailPosTagWidget->setAttribute(Qt::WA_TranslucentBackground);
+        detailPosTagWidget->setEditingEnabled(false);
+        detailPosTagWidget->setTranslationMap(&translationMap);
+        ui->layoutDetailPosTags->addWidget(detailPosTagWidget);
+        if (ui->scrollAreaDetailPosTags && ui->scrollAreaDetailPosTags->viewport()) {
+            ui->scrollAreaDetailPosTags->viewport()->setAutoFillBackground(false);
+        }
+    }
+
+    if (!detailNegTagWidget && ui->detailNegTagContainer && ui->layoutDetailNegTags) {
+        detailNegTagWidget = new TagFlowWidget(ui->detailNegTagContainer);
+        detailNegTagWidget->setPixmapCacheEnabled(false);
+        detailNegTagWidget->setAutoExpandOnScroll(true);
+        detailNegTagWidget->setObjectName(QStringLiteral("detailNegTagWidget"));
+        detailNegTagWidget->setAttribute(Qt::WA_TranslucentBackground);
+        detailNegTagWidget->setDefaultVisualRole(TagFlowWidget::VisualNegative);
+        detailNegTagWidget->setEditingEnabled(false);
+        detailNegTagWidget->setTranslationMap(&translationMap);
+        ui->layoutDetailNegTags->addWidget(detailNegTagWidget);
+        if (ui->scrollAreaDetailNegTags && ui->scrollAreaDetailNegTags->viewport()) {
+            ui->scrollAreaDetailNegTags->viewport()->setAutoFillBackground(false);
+        }
+    }
+
+    // 预览图提示词工具栏
+    if (ui->comboDetailPromptSortMode) {
+        connect(ui->comboDetailPromptSortMode, QOverload<int>::of(&QComboBox::currentIndexChanged),
+                this, [this](int) { applyDetailPromptSortMode(); });
+    }
+    if (ui->btnDetailPromptTranslate) {
+        connect(ui->btnDetailPromptTranslate, &QPushButton::toggled, this, [this](bool checked) {
+            if (checked && translationMap.isEmpty()) {
+                QMessageBox::warning(this, AppText::tr("提示"), AppText::tr("未加载翻译词表，请在设置中配置 CSV 文件。"));
+                const QSignalBlocker blocker(ui->btnDetailPromptTranslate);
+                ui->btnDetailPromptTranslate->setChecked(false);
+                return;
+            }
+            if (detailPosTagWidget) detailPosTagWidget->setShowTranslation(checked);
+            if (detailNegTagWidget) detailNegTagWidget->setShowTranslation(checked);
+        });
+    }
+    if (ui->btnDetailPromptSelectAll) {
+        connect(ui->btnDetailPromptSelectAll, &QPushButton::clicked, this, [this]() {
+            if (detailPosTagWidget) detailPosTagWidget->selectAllVisibleTags();
+            if (detailNegTagWidget) detailNegTagWidget->selectAllVisibleTags();
+        });
+    }
+    if (ui->btnDetailPromptDeselect) {
+        connect(ui->btnDetailPromptDeselect, &QPushButton::clicked, this, [this]() {
+            if (detailPosTagWidget) detailPosTagWidget->clearSelectedTags();
+            if (detailNegTagWidget) detailNegTagWidget->clearSelectedTags();
+        });
+    }
+    if (ui->btnDetailPromptToggle) {
+        connect(ui->btnDetailPromptToggle, &QPushButton::toggled, this, [this](bool tagView) {
+            setDetailPromptTagViewActive(tagView);
+        });
+    }
+
+    // 触发词工具栏
+    if (ui->comboTriggerSortMode) {
+        connect(ui->comboTriggerSortMode, QOverload<int>::of(&QComboBox::currentIndexChanged),
+                this, [this](int) { applyDetailTriggerSortMode(); });
+    }
+    if (ui->btnTriggerTranslate) {
+        connect(ui->btnTriggerTranslate, &QPushButton::toggled, this, [this](bool checked) {
+            if (checked && translationMap.isEmpty()) {
+                QMessageBox::warning(this, AppText::tr("提示"), AppText::tr("未加载翻译词表，请在设置中配置 CSV 文件。"));
+                const QSignalBlocker blocker(ui->btnTriggerTranslate);
+                ui->btnTriggerTranslate->setChecked(false);
+                return;
+            }
+            for (const DetailTriggerTagEntry &entry : std::as_const(detailTriggerTagEntries)) {
+                if (entry.widget) entry.widget->setShowTranslation(checked);
+            }
+        });
+    }
+    if (ui->btnTriggerSelectAll) {
+        connect(ui->btnTriggerSelectAll, &QPushButton::clicked, this, [this]() {
+            for (const DetailTriggerTagEntry &entry : std::as_const(detailTriggerTagEntries)) {
+                if (entry.widget) entry.widget->selectAllVisibleTags();
+            }
+        });
+    }
+    if (ui->btnTriggerDeselect) {
+        connect(ui->btnTriggerDeselect, &QPushButton::clicked, this, [this]() {
+            for (const DetailTriggerTagEntry &entry : std::as_const(detailTriggerTagEntries)) {
+                if (entry.widget) entry.widget->clearSelectedTags();
+            }
+        });
+    }
+    if (ui->btnTriggerViewToggle) {
+        connect(ui->btnTriggerViewToggle, &QPushButton::toggled, this, [this](bool tagView) {
+            setDetailTriggerTagViewActive(tagView);
+        });
+    }
+
+    setDetailPromptTagViewActive(false);
+    setDetailTriggerTagViewActive(false);
+}
+
+void MainWindow::setDetailPromptTagViewActive(bool tagView)
+{
+    detailPromptTagViewActive = tagView;
+    if (ui->detailPosPromptStack) ui->detailPosPromptStack->setCurrentIndex(tagView ? 1 : 0);
+    if (ui->detailNegPromptStack) ui->detailNegPromptStack->setCurrentIndex(tagView ? 1 : 0);
+
+    if (ui->comboDetailPromptSortMode) ui->comboDetailPromptSortMode->setVisible(tagView);
+    if (ui->btnDetailPromptTranslate) ui->btnDetailPromptTranslate->setVisible(tagView);
+    if (ui->btnDetailPromptSelectAll) ui->btnDetailPromptSelectAll->setVisible(tagView);
+    if (ui->btnDetailPromptDeselect) ui->btnDetailPromptDeselect->setVisible(tagView);
+
+    if (ui->btnDetailPromptToggle) {
+        ui->btnDetailPromptToggle->setText(tagView ? AppText::tr("文本") : AppText::tr("标签"));
+        ui->btnDetailPromptToggle->setToolTip(tagView ? AppText::tr("切换为纯文本视图") : AppText::tr("切换为标签视图"));
+    }
+
+    if (tagView) {
+        updateDetailPromptTagView();
+    }
+}
+
+void MainWindow::updateDetailPromptTagView()
+{
+    if (!detailPosTagWidget || !detailNegTagWidget) return;
+
+    QMap<QString, int> posCounts;
+    TagUtils::collectPromptTagStats(detailCurrentPrompt, optSplitOnNewline, posCounts, &detailPosTagOrder);
+
+    QMap<QString, int> negCounts;
+    TagUtils::collectPromptTagStats(detailCurrentNegPrompt, optSplitOnNewline, negCounts, &detailNegTagOrder);
+
+    detailPosTagWidget->setData(posCounts);
+    detailNegTagWidget->setData(negCounts);
+
+    applyDetailPromptSortMode();
+}
+
+void MainWindow::applyDetailPromptSortMode()
+{
+    if (!detailPosTagWidget || !detailNegTagWidget || !ui || !ui->comboDetailPromptSortMode) return;
+
+    TagFlowWidget::SortMode mode = TagFlowWidget::SortByGivenOrder;
+    const int index = ui->comboDetailPromptSortMode->currentIndex();
+    if (index == 1) mode = TagFlowWidget::SortByCount;
+    else if (index == 2) mode = TagFlowWidget::SortAlphabetically;
+    else if (index == 3) mode = TagFlowWidget::SortByCategory;
+
+    detailPosTagWidget->setGivenOrder(detailPosTagOrder);
+    detailNegTagWidget->setGivenOrder(detailNegTagOrder);
+    detailPosTagWidget->setSortMode(mode);
+    detailNegTagWidget->setSortMode(mode);
+}
+
+void MainWindow::setDetailTriggerTagViewActive(bool tagView)
+{
+    const bool changed = (detailTriggerTagViewActive != tagView);
+    detailTriggerTagViewActive = tagView;
+
+    if (ui->comboTriggerSortMode) ui->comboTriggerSortMode->setVisible(tagView);
+    if (ui->btnTriggerTranslate) ui->btnTriggerTranslate->setVisible(tagView);
+    if (ui->btnTriggerSelectAll) ui->btnTriggerSelectAll->setVisible(tagView);
+    if (ui->btnTriggerDeselect) ui->btnTriggerDeselect->setVisible(tagView);
+
+    if (ui->btnTriggerViewToggle) {
+        ui->btnTriggerViewToggle->setText(tagView ? AppText::tr("文本") : AppText::tr("标签"));
+        ui->btnTriggerViewToggle->setToolTip(tagView ? AppText::tr("切换为纯文本视图") : AppText::tr("切换为标签视图"));
+    }
+
+    if (changed && !currentMeta.filePath.isEmpty()) {
+        refreshTriggerWordsPanel(currentMeta);
+        QTimer::singleShot(0, this, &MainWindow::fitDetailContentToCurrentPage);
+    }
+}
+
+void MainWindow::applyDetailTriggerSortMode()
+{
+    if (!ui || !ui->comboTriggerSortMode) return;
+
+    TagFlowWidget::SortMode mode = TagFlowWidget::SortByGivenOrder;
+    const int index = ui->comboTriggerSortMode->currentIndex();
+    if (index == 1) mode = TagFlowWidget::SortByCount;
+    else if (index == 2) mode = TagFlowWidget::SortAlphabetically;
+    else if (index == 3) mode = TagFlowWidget::SortByCategory;
+
+    for (const DetailTriggerTagEntry &entry : std::as_const(detailTriggerTagEntries)) {
+        if (!entry.widget) continue;
+        entry.widget->setGivenOrder(entry.order);
+        entry.widget->setSortMode(mode);
+    }
+}
+
+void MainWindow::refreshDetailTagTranslationMaps()
+{
+    if (detailPosTagWidget) detailPosTagWidget->setTranslationMap(&translationMap);
+    if (detailNegTagWidget) detailNegTagWidget->setTranslationMap(&translationMap);
+    for (const DetailTriggerTagEntry &entry : std::as_const(detailTriggerTagEntries)) {
+        if (entry.widget) entry.widget->setTranslationMap(&translationMap);
+    }
 }
 
 void MainWindow::showModelDescriptionDialog()
