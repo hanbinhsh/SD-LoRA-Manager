@@ -324,6 +324,9 @@ private:
     void setDetailTriggerTagViewActive(bool tagView);
     void applyDetailTriggerSortMode();
     void refreshDetailTagTranslationMaps();
+    void installDetailAntiScrollLeak(QWidget *widget);
+    QAbstractScrollArea *findDetailInnerScrollArea(QWidget *widget) const;
+    bool handleDetailWheelScroll(QObject *watched, QWheelEvent *event);
     TagFlowWidget *detailPosTagWidget = nullptr;
     TagFlowWidget *detailNegTagWidget = nullptr;
     bool detailPromptTagViewActive = false;

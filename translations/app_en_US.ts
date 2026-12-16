@@ -6930,5 +6930,13 @@ Permanently delete the %1 selected file(s)?
       <source>已复制选中的触发词！</source>
       <translation>Copied selected trigger words!</translation>
     </message>
+    <message>
+      <source>切换为标签视图</source>
+      <translation>Switch to tag view</translation>
+    </message>
+    <message>
+      <source>切换为纯文本视图</source>
+      <translation>Switch to plain text view</translation>
+    </message>
   </context>
 </TS>

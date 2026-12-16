@@ -1013,6 +1013,12 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
         }
     }
 
+    if (event->type() == QEvent::Wheel && ui && ui->pageModelInfo && ui->pageModelInfo->isVisible()) {
+        if (handleDetailWheelScroll(watched, static_cast<QWheelEvent*>(event))) {
+            return true;
+        }
+    }
+
     if (event->type() == QEvent::MouseButtonDblClick) {
         // 尝试将 watched 对象转换为 QPushButton
         QPushButton *btn = qobject_cast<QPushButton*>(watched);
@@ -1673,6 +1679,8 @@ void MainWindow::refreshTriggerWordsPanel(const ModelMeta &meta)
             tagWidget->setGivenOrder(order);
             scrollArea->setWidget(tagWidget);
             scrollArea->viewport()->setAutoFillBackground(false);
+            installDetailAntiScrollLeak(scrollArea);
+            installDetailAntiScrollLeak(tagWidget);
 
             detailTriggerTagEntries.append({tagWidget, order});
 
@@ -1699,6 +1707,7 @@ void MainWindow::refreshTriggerWordsPanel(const ModelMeta &meta)
             tb->setText(words);
             tb->setFixedHeight(90);
             tb->setStyleSheet(QString("QTextBrowser { border: 1px solid %1; border-radius: 8px; }").arg(accentColor));
+            installDetailAntiScrollLeak(tb);
 
             btnCopy->setFixedSize(60, 90);
             connect(btnCopy, &QPushButton::clicked, this, [words, this]() {
@@ -6336,11 +6345,29 @@ void MainWindow::setupDetailTagViewToolbars()
             if (detailNegTagWidget) detailNegTagWidget->clearSelectedTags();
         });
     }
-    if (ui->btnDetailPromptToggle) {
-        connect(ui->btnDetailPromptToggle, &QPushButton::toggled, this, [this](bool tagView) {
-            setDetailPromptTagViewActive(tagView);
+    if (ui->btnDetailPromptToTag) {
+        connect(ui->btnDetailPromptToTag, &QPushButton::clicked, this, [this]() {
+            setDetailPromptTagViewActive(true);
         });
     }
+    if (ui->btnDetailPromptToText) {
+        connect(ui->btnDetailPromptToText, &QPushButton::clicked, this, [this]() {
+            setDetailPromptTagViewActive(false);
+        });
+    }
+
+    // 关闭模型详情页内嵌滚动区的滚轮穿透
+    installDetailAntiScrollLeak(ui->textImgPrompt);
+    installDetailAntiScrollLeak(ui->textImgNegPrompt);
+    installDetailAntiScrollLeak(ui->scrollAreaDetailPosTags);
+    installDetailAntiScrollLeak(ui->scrollAreaDetailNegTags);
+    installDetailAntiScrollLeak(ui->detailPosTagContainer);
+    installDetailAntiScrollLeak(ui->detailNegTagContainer);
+    installDetailAntiScrollLeak(detailPosTagWidget);
+    installDetailAntiScrollLeak(detailNegTagWidget);
+    installDetailAntiScrollLeak(ui->textModelBody);
+    installDetailAntiScrollLeak(ui->textDescription);
+    installDetailAntiScrollLeak(ui->textUserNotePreview);
 
     // 触发词工具栏
     if (ui->comboTriggerSortMode) {
@@ -6387,18 +6414,9 @@ void MainWindow::setupDetailTagViewToolbars()
 void MainWindow::setDetailPromptTagViewActive(bool tagView)
 {
     detailPromptTagViewActive = tagView;
+    if (ui->detailPromptHeaderStack) ui->detailPromptHeaderStack->setCurrentIndex(tagView ? 1 : 0);
     if (ui->detailPosPromptStack) ui->detailPosPromptStack->setCurrentIndex(tagView ? 1 : 0);
     if (ui->detailNegPromptStack) ui->detailNegPromptStack->setCurrentIndex(tagView ? 1 : 0);
-
-    if (ui->comboDetailPromptSortMode) ui->comboDetailPromptSortMode->setVisible(tagView);
-    if (ui->btnDetailPromptTranslate) ui->btnDetailPromptTranslate->setVisible(tagView);
-    if (ui->btnDetailPromptSelectAll) ui->btnDetailPromptSelectAll->setVisible(tagView);
-    if (ui->btnDetailPromptDeselect) ui->btnDetailPromptDeselect->setVisible(tagView);
-
-    if (ui->btnDetailPromptToggle) {
-        ui->btnDetailPromptToggle->setText(tagView ? AppText::tr("文本") : AppText::tr("标签"));
-        ui->btnDetailPromptToggle->setToolTip(tagView ? AppText::tr("切换为纯文本视图") : AppText::tr("切换为标签视图"));
-    }
 
     if (tagView) {
         updateDetailPromptTagView();
@@ -6482,6 +6500,70 @@ void MainWindow::refreshDetailTagTranslationMaps()
     for (const DetailTriggerTagEntry &entry : std::as_const(detailTriggerTagEntries)) {
         if (entry.widget) entry.widget->setTranslationMap(&translationMap);
     }
+}
+
+void MainWindow::installDetailAntiScrollLeak(QWidget *widget)
+{
+    if (!widget) return;
+    widget->installEventFilter(this);
+    if (auto *scrollArea = qobject_cast<QAbstractScrollArea*>(widget)) {
+        if (scrollArea->viewport()) {
+            scrollArea->viewport()->installEventFilter(this);
+        }
+    }
+}
+
+QAbstractScrollArea *MainWindow::findDetailInnerScrollArea(QWidget *widget) const
+{
+    if (!widget || !ui || !ui->pageModelInfo) return nullptr;
+    for (QWidget *cur = widget; cur && cur != ui->pageModelInfo; cur = cur->parentWidget()) {
+        if (auto *area = qobject_cast<QAbstractScrollArea*>(cur)) {
+            if (area == ui->scrollArea || area == ui->scrollAreaGallery) {
+                return nullptr;
+            }
+            if (area->isVisible() && area->verticalScrollBarPolicy() != Qt::ScrollBarAlwaysOff) {
+                return area;
+            }
+        }
+    }
+    return nullptr;
+}
+
+bool MainWindow::handleDetailWheelScroll(QObject *watched, QWheelEvent *event)
+{
+    if (!event || !ui || !ui->pageModelInfo) return false;
+
+    QAbstractScrollArea *targetArea = nullptr;
+    if (watched == ui->scrollArea ||
+        (ui->scrollArea && watched == ui->scrollArea->viewport()) ||
+        watched == ui->scrollAreaWidgetContents) {
+        targetArea = findDetailInnerScrollArea(QApplication::widgetAt(QCursor::pos()));
+    } else if (QWidget *w = qobject_cast<QWidget*>(watched)) {
+        targetArea = findDetailInnerScrollArea(w);
+    }
+
+    if (!targetArea) return false;
+
+    QScrollBar *vBar = targetArea->verticalScrollBar();
+    // 展开的网页正文在自身无滚动条时放行，避免整页被长正文卡住无法向下滚动。
+    if (targetArea == ui->textModelBody && modelBodyExpanded && (!vBar || vBar->maximum() <= vBar->minimum())) {
+        return false;
+    }
+
+    if (vBar && vBar->isEnabled() && vBar->maximum() > vBar->minimum()) {
+        const int delta = event->angleDelta().y();
+        if (delta != 0) {
+            int step = vBar->singleStep();
+            if (step <= 0) step = 20;
+            const double stepsToScroll = static_cast<double>(delta) / 120.0 * 3.0;
+            int deltaValue = qRound(-stepsToScroll * step);
+            if (deltaValue == 0) deltaValue = (delta > 0) ? -step : step;
+            vBar->setValue(vBar->value() + deltaValue);
+        }
+    }
+
+    event->accept();
+    return true;
 }
 
 void MainWindow::showModelDescriptionDialog()

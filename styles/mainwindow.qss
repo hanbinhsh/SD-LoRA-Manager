@@ -146,7 +146,16 @@ QPushButton[class="copyBtn"]:pressed { background-color: @copyBtnPressed; }
 #btnGalleryPromptTranslate,
 #btnGalleryPromptSelectAll,
 #btnGalleryPromptDeselect,
-#btnGalleryPromptToggle {
+#btnGalleryPromptToggle,
+#btnDetailPromptTranslate,
+#btnDetailPromptSelectAll,
+#btnDetailPromptDeselect,
+#btnDetailPromptToTag,
+#btnDetailPromptToText,
+#btnTriggerTranslate,
+#btnTriggerSelectAll,
+#btnTriggerDeselect,
+#btnTriggerViewToggle {
     background-color: @rgba(overlayFg, 16);
     color: @primaryText;
     border: 1px solid @rgba(overlayFg, 16);
@@ -163,17 +172,32 @@ QPushButton[class="copyBtn"]:pressed { background-color: @copyBtnPressed; }
 #btnGalleryPromptTranslate:hover,
 #btnGalleryPromptSelectAll:hover,
 #btnGalleryPromptDeselect:hover,
-#btnGalleryPromptToggle:hover {
+#btnGalleryPromptToggle:hover,
+#btnDetailPromptTranslate:hover,
+#btnDetailPromptSelectAll:hover,
+#btnDetailPromptDeselect:hover,
+#btnDetailPromptToTag:hover,
+#btnDetailPromptToText:hover,
+#btnTriggerTranslate:hover,
+#btnTriggerSelectAll:hover,
+#btnTriggerDeselect:hover,
+#btnTriggerViewToggle:hover {
     background-color: @rgba(overlayFg, 42);
 }
 #btnTranslate:checked,
 #btnGalleryPromptTranslate:checked,
-#btnGalleryPromptToggle:checked {
+#btnGalleryPromptToggle:checked,
+#btnDetailPromptTranslate:checked,
+#btnDetailPromptToText,
+#btnTriggerTranslate:checked,
+#btnTriggerViewToggle:checked {
     background-color: @rgba(overlayFg, 64);
     color: @primaryText;
 }
 #comboUserTagSortMode,
-#comboGalleryPromptSortMode {
+#comboGalleryPromptSortMode,
+#comboDetailPromptSortMode,
+#comboTriggerSortMode {
     background-color: @rgba(overlayFg, 16);
     color: @primaryText;
     border: 1px solid @rgba(overlayFg, 16);
@@ -183,22 +207,30 @@ QPushButton[class="copyBtn"]:pressed { background-color: @copyBtnPressed; }
     padding: 0px 24px 0px 8px;
 }
 #comboUserTagSortMode:hover,
-#comboGalleryPromptSortMode:hover {
+#comboGalleryPromptSortMode:hover,
+#comboDetailPromptSortMode:hover,
+#comboTriggerSortMode:hover {
     background-color: @rgba(overlayFg, 42);
 }
 #comboUserTagSortMode:on,
-#comboGalleryPromptSortMode:on {
+#comboGalleryPromptSortMode:on,
+#comboDetailPromptSortMode:on,
+#comboTriggerSortMode:on {
     background-color: @rgba(overlayFg, 64);
     color: @primaryText;
 }
 #comboUserTagSortMode::drop-down,
-#comboGalleryPromptSortMode::drop-down {
+#comboGalleryPromptSortMode::drop-down,
+#comboDetailPromptSortMode::drop-down,
+#comboTriggerSortMode::drop-down {
     border: none;
     border-left: 1px solid @rgba(overlayFg, 16);
     background-color: transparent;
 }
 #comboUserTagSortMode::drop-down:hover,
-#comboGalleryPromptSortMode::drop-down:hover {
+#comboGalleryPromptSortMode::drop-down:hover,
+#comboDetailPromptSortMode::drop-down:hover,
+#comboTriggerSortMode::drop-down:hover {
     background-color: @rgba(overlayFg, 42);
 }
 
@@ -318,13 +350,13 @@ QWidget#DownloadsPage QTableWidget#tableHealth QScrollBar::sub-page {
     color: @bodyText;
 }
 
-#galleryPromptTagsContent, #galleryParamsChipContainer, #detailPosTagContainer, #detailNegTagContainer, #triggerHeaderRow {
+#galleryPromptTagsContent, #galleryParamsChipContainer, #detailPosTagContainer, #detailNegTagContainer, #triggerHeaderRow, #detailPromptHeaderStack, #detailPosHeaderWrap, #detailNegHeaderWrap {
     background-color: transparent;
 }
 #triggerHeaderRow #label_TriggerTitle {
     border-bottom: none;
-    margin-top: 0px;
-    padding-bottom: 0px;
+    margin: 0px;
+    padding: 0px;
 }
 
 #lblGalleryPosTitle, #lblGalleryNegTitle, #lblGalleryParamsTitle {

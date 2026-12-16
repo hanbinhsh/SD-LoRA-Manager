@@ -1647,6 +1647,14 @@
     "zh_CN": "切换 Tag 列表排序方式",
     "en_US": "Change tag sort order"
   },
+  "切换为标签视图": {
+    "zh_CN": "切换为标签视图",
+    "en_US": "Switch to tag view"
+  },
+  "切换为纯文本视图": {
+    "zh_CN": "切换为纯文本视图",
+    "en_US": "Switch to plain text view"
+  },
   "切换到此页面后会读取 user_gallery_cache.json 并统计用户使用过的 Tag。": {
     "zh_CN": "切换到此页面后会读取 user_gallery_cache.json 并统计用户使用过的 Tag。",
     "en_US": "Opening this page reads user_gallery_cache.json to count tags used in your images."

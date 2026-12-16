@@ -6224,5 +6224,13 @@ SHA256: %4</translation>
       <source>已复制选中的触发词！</source>
       <translation>已复制选中的触发词！</translation>
     </message>
+    <message>
+      <source>切换为标签视图</source>
+      <translation>切换为标签视图</translation>
+    </message>
+    <message>
+      <source>切换为纯文本视图</source>
+      <translation>切换为纯文本视图</translation>
+    </message>
   </context>
 </TS>
