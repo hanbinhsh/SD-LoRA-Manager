@@ -100,6 +100,7 @@ struct ModelMeta {
     QString baseModel;
     QString type;
     QString description;
+    QString modelDescription;
     QString createdAt;
     bool nsfw = false;
     int downloadCount = 0;

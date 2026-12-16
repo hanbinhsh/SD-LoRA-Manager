@@ -211,7 +211,7 @@ QPushButton[class="copyBtn"]:pressed { background-color: @copyBtnPressed; }
 QLabel[class="tag"] { background-color: @buttonBg; color: @accentBlue; padding: 4px 8px; border-radius: 4px; font-weight: bold; font-size: 11px; }
 QLabel[class="tagRed"] { background-color: @dangerBg; color: @errorRed; padding: 4px 8px; border-radius: 4px; font-weight: bold; font-size: 11px; border: 1px solid @errorRed; }
 QLabel[class="tagGreen"] { background-color: @tagGreenBg; color: @successGreenBright; padding: 4px 8px; border-radius: 4px; font-weight: bold; font-size: 11px; border: 1px solid @successGreenBright; }
-#label_GalleryTitle, #label_DescTitle, #label_FileTitle, #label_TriggerTitle, #label_UserNotes, #label_AuthorTitle, #label_ModelTagsTitle { color: @primaryText; }
+#label_GalleryTitle, #label_DescTitle, #label_FileTitle, #label_TriggerTitle, #label_ModelBodyTitle, #label_UserNotes, #label_AuthorTitle, #label_ModelTagsTitle { color: @primaryText; }
 QLabel[class="sectionTitle"] { color: @primaryText; font-weight: bold; letter-spacing: 1px; font-size: 14px; border-bottom: 1px solid @groupBorder; padding-bottom: 5px; margin-top: 15px; }
 
 QScrollArea { border: none; background-color: @windowBg; }
@@ -446,7 +446,10 @@ QTextBrowser { background-color: @inputBg; border: 1px solid @inputBorder; color
 #cardModelAttribution #descTitleRow {
     background-color: transparent;
 }
-#cardModelAttribution #btnShowDescriptionDetail {
+#cardModelAttribution #btnShowDescriptionDetail,
+#modelBodySection #btnToggleModelBodyExpand,
+#modelBodySection #btnCopyModelBody,
+#modelBodySection #btnShowModelBodyDetail {
     background-color: @rgba(overlayFg, 18);
     color: @primaryText;
     border: 1px solid @rgba(overlayFg, 26);
@@ -454,9 +457,27 @@ QTextBrowser { background-color: @inputBg; border: 1px solid @inputBorder; color
     padding: 2px 8px;
     font-weight: bold;
 }
-#cardModelAttribution #btnShowDescriptionDetail:hover {
+#cardModelAttribution #btnShowDescriptionDetail:hover,
+#modelBodySection #btnToggleModelBodyExpand:hover,
+#modelBodySection #btnCopyModelBody:hover,
+#modelBodySection #btnShowModelBodyDetail:hover {
     background-color: @rgba(accentBlue, 72);
     border-color: @rgba(accentBlue, 160);
+}
+#modelBodySection #modelBodyHeaderRow {
+    background-color: transparent;
+}
+#modelBodySection #label_ModelBodyTitle {
+    border-bottom: none;
+    margin-top: 0px;
+    padding-bottom: 0px;
+}
+#modelBodySection #textModelBody {
+    background-color: @rgba(panelBg, 130);
+    border: 1px solid @rgba(groupBorder, 90);
+    border-radius: 8px;
+    padding: 10px 12px;
+    color: @subtleText;
 }
 #cardModelAttribution #textDescription,
 #cardUserNotes #textUserNotePreview {

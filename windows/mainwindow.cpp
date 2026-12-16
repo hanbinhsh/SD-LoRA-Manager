@@ -401,6 +401,12 @@ MainWindow::MainWindow(QWidget *parent)
     });
     connect(ui->btnEditMeta, &QPushButton::clicked, this, &MainWindow::onEditMetaTabClicked);
     connect(ui->btnShowDescriptionDetail, &QPushButton::clicked, this, &MainWindow::showModelDescriptionDialog);
+    connect(ui->btnShowModelBodyDetail, &QPushButton::clicked, this, &MainWindow::showModelDescriptionDialog);
+    connect(ui->btnToggleModelBodyExpand, &QPushButton::clicked, this, &MainWindow::onToggleModelBodyExpandClicked);
+    connect(ui->btnCopyModelBody, &QPushButton::clicked, this, &MainWindow::onCopyModelBodyClicked);
+    ui->textModelBody->setOpenExternalLinks(true);
+    ui->textDescription->setOpenExternalLinks(true);
+    applyDescriptionDocumentCss();
     connect(ui->btnEditUserNote, &QPushButton::clicked, this, [this]() {
         if (QListWidgetItem *item = ui->modelList->currentItem(); isModelListItem(item)) {
             openModelNoteDialog(item);
@@ -604,6 +610,7 @@ MainWindow::~MainWindow()
 {
     isShuttingDown = true;
     modelUsageFuture.cancel();
+    usageAnalysisFuture.cancel();
     if (searchDebounceTimer) searchDebounceTimer->stop();
     if (homeGalleryPage) homeGalleryPage->shutdown();
     if (userGalleryPage) userGalleryPage->shutdown();
@@ -1280,8 +1287,8 @@ void MainWindow::updateDetailView(const ModelMeta &meta)
     if (previewDownloadQueue) previewDownloadQueue->cancelActiveAndQueued();
     beginGalleryBuild(meta);
 
-    // 5. 右侧信息
-    ui->textDescription->setHtml(meta.description);
+    // 5. 网页正文与右侧信息
+    refreshModelDescriptionsPanel(meta);
     QFileInfo fi(meta.filePath);
     QDateTime addedTime = fi.birthTime();
     if(!addedTime.isValid()) addedTime = fi.lastModified();
@@ -1303,6 +1310,7 @@ void MainWindow::updateDetailView(const ModelMeta &meta)
     }
 
     QTimer::singleShot(0, this, [this, meta](){
+        updateModelBodyHeight();
         fitDetailContentToCurrentPage();
         transitionToImage(meta.previewPath);
     });
@@ -1685,8 +1693,18 @@ void MainWindow::clearDetailView()
     ui->lblModelName->setText(AppText::tr("请选择一个模型 / Select a Model"));
     setModelTitleNormal();
     ui->lblModelName->setStyleSheet(AppStyle::modelTitleNormalStyle());
+    ui->textModelBody->clear();
+    ui->textModelBody->setPlaceholderText(AppText::tr("暂无网页正文 / No model page content."));
+    modelBodyExpanded = false;
+    ui->btnToggleModelBodyExpand->setVisible(false);
+    ui->btnCopyModelBody->setVisible(false);
+    ui->btnShowModelBodyDetail->setVisible(false);
+    ui->textModelBody->setMinimumHeight(64);
+    ui->textModelBody->setMaximumHeight(64);
     ui->textDescription->clear();
     ui->textDescription->setPlaceholderText(AppText::tr("暂无简介 / No description."));
+    ui->descTitleRow->setVisible(false);
+    ui->textDescription->setVisible(false);
     ui->lblFileInfo->setText(AppText::tr("Filename: --\nSize: --\nHash: --"));
     refreshModelAttributionPanel(ModelMeta());
     refreshModelUserNotePanel("");
@@ -1735,7 +1753,7 @@ void MainWindow::showPendingLocalModelDetail(const ModelMeta &meta, const QStrin
     setModelTitleNormal();
     ui->lblModelName->setWordWrap(true);
     ui->lblModelName->setText(forceWrap(meta.name.isEmpty() ? meta.fileName : meta.name));
-    ui->textDescription->setPlainText(message);
+    showDescriptionSyncMessage(message);
     QFileInfo fi(meta.filePath);
     ui->lblFileInfo->setWordWrap(true);
     ui->lblFileInfo->setText(AppText::tr("Filename: %1\nSize: %2 MB\nHash: --")
@@ -1808,6 +1826,7 @@ void MainWindow::refreshUsageAnalysisWidget()
     if (!usageAnalysisWidget || !ui || !ui->modelList) return;
 
     const int token = ++usageAnalysisRefreshToken;
+    usageAnalysisFuture.cancel();
     if (!usageAnalysisWidget->isVisible()) {
         usageAnalysisWidget->deferRefreshUntilShown();
         return;
@@ -1820,6 +1839,16 @@ void MainWindow::refreshUsageAnalysisWidget()
         return;
     }
 
+    // Several library notifications can arrive in one event-loop turn.
+    QTimer::singleShot(0, this, [this, token] {
+        if (token != usageAnalysisRefreshToken || isShuttingDown) return;
+        if (usageAnalysisWidget->isVisible()) startUsageAnalysisSnapshot(token);
+        else usageAnalysisWidget->deferRefreshUntilShown();
+    });
+}
+
+void MainWindow::startUsageAnalysisSnapshot(int token)
+{
     QVector<UsageAnalysisModel> modelSnapshots;
     modelSnapshots.reserve(ui->modelList->count());
     for (int i = 0; i < ui->modelList->count(); ++i) {
@@ -1866,14 +1895,12 @@ void MainWindow::refreshUsageAnalysisWidget()
             usageAnalysisWidget->setAnalysisProgress(done, total);
     });
     connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, token]() {
-        const UsageAnalysisData data = watcher->result();
         watcher->deleteLater();
-        if (isShuttingDown || token != usageAnalysisRefreshToken || !usageAnalysisWidget) return;
-
-        usageAnalysisWidget->setAnalysisData(data);
+        if (isShuttingDown || token != usageAnalysisRefreshToken || !usageAnalysisWidget || watcher->isCanceled()) return;
+        usageAnalysisWidget->setAnalysisData(watcher->future().takeResult());
     });
 
-    watcher->setFuture(QtConcurrent::run(
+    auto future = QtConcurrent::run(
         backgroundThreadPool,
         [models = std::move(modelSnapshots),
          cacheSnapshot,
@@ -1886,6 +1913,7 @@ void MainWindow::refreshUsageAnalysisWidget()
             auto progress = taskCounter(job);
             progress(0, total);
             for (UsageAnalysisModel &model : models) {
+                if (job.isCanceled()) return;
                 if (!model.filePath.isEmpty()) {
                     const QFileInfo fi(model.filePath);
                     model.jsonPath = fi.absoluteDir().filePath(fi.completeBaseName() + QStringLiteral(".json"));
@@ -1902,6 +1930,7 @@ void MainWindow::refreshUsageAnalysisWidget()
 
             TagUsage::Counts tagCounts;
             for (auto it = cacheSnapshot.cbegin(); it != cacheSnapshot.cend(); ++it) {
+                if (job.isCanceled()) return;
                 tagCounts.addImage(it.value().cleanTags);
                 progress(++done, total);
             }
@@ -1911,6 +1940,7 @@ void MainWindow::refreshUsageAnalysisWidget()
             data.galleryImageCount = cacheSnapshot.size();
             data.generatedAt = generatedAt;
             for (auto it = tagCounts.values.cbegin(); it != tagCounts.values.cend(); ++it) {
+                if (job.isCanceled()) return;
                 data.positiveTagCounts.insert(tagCounts.displayTags.value(it.key()), it.value());
             }
             data.rawImageCache = std::move(cacheSnapshot);
@@ -1919,7 +1949,9 @@ void MainWindow::refreshUsageAnalysisWidget()
             data.loraRootPaths = rootPaths;
             data.loraRecursive = recursive;
             job.addResult(std::move(data));
-        }));
+        });
+    usageAnalysisFuture = future;
+    watcher->setFuture(future);
 }
 
 void MainWindow::refreshPromptTemplateModelTriggerRows()
@@ -2745,7 +2777,7 @@ void MainWindow::onApiMetadataReceived(QNetworkReply *reply)
             }
             recordModelSyncFailure(filePath, localBaseName, err);
             setModelTitleError(err);
-            ui->textDescription->setPlainText(QString("上次同步失败，请点击刷新模型详情重新同步。\n%1").arg(err));
+            showDescriptionSyncMessage(QString("上次同步失败，请点击刷新模型详情重新同步。\n%1").arg(err));
             transitionToImage("");
             m_forceResyncPreview = false;
             m_skipPreviewSync = false;
@@ -2766,7 +2798,7 @@ void MainWindow::onApiMetadataReceived(QNetworkReply *reply)
         }
         recordModelSyncFailure(filePath, localBaseName, err);
         setModelTitleError(err);
-        ui->textDescription->setPlainText(QString("上次同步失败，请点击刷新模型详情重新同步。\n%1").arg(err));
+        showDescriptionSyncMessage(QString("上次同步失败，请点击刷新模型详情重新同步。\n%1").arg(err));
         transitionToImage("");
         m_forceResyncPreview = false;
         m_skipPreviewSync = false;
@@ -3395,7 +3427,7 @@ void MainWindow::onHashCalculated()
         const QString err = "无法读取文件或计算 Hash 失败";
         recordModelSyncFailure(filePath, baseName, err);
         setModelTitleError(err);
-        ui->textDescription->setPlainText(QString("上次同步失败，请点击刷新模型详情重新同步。\n%1").arg(err));
+        showDescriptionSyncMessage(QString("上次同步失败，请点击刷新模型详情重新同步。\n%1").arg(err));
         ui->btnForceUpdate->setEnabled(true);
         currentHashSyncForceRefresh = false;
         startPendingHashForCurrentModel();
@@ -5148,7 +5180,7 @@ void MainWindow::handleMetadataSyncJobFailed(const MetadataSyncJob &job, const Q
     recordModelSyncFailure(job.snapshot.filePath, job.snapshot.baseName, message);
     if (job.detailFallback) {
         setModelTitleError(message);
-        ui->textDescription->setPlainText(QString("上次同步失败，请点击刷新模型详情重新同步。\n%1").arg(message));
+        showDescriptionSyncMessage(QString("上次同步失败，请点击刷新模型详情重新同步。\n%1").arg(message));
         transitionToImage("");
         ui->statusbar->showMessage(AppText::tr("元数据获取失败: ") + message, 4000);
         m_forceResyncPreview = false;
@@ -5710,6 +5742,7 @@ void MainWindow::refreshLoadedToolPageThemes()
     if (launcherWidget) launcherWidget->applyTheme();
     if (settingsPage) settingsPage->applyTheme();
     if (downloadsPage) downloadsPage->applyTheme();
+    applyDescriptionDocumentCss();
     if (ui->toolsTabWidget) {
         // West 标签条空白区背景靠 palette 决定，随主题重新着色。
         QPalette pal = ui->toolsTabWidget->palette();
@@ -6005,16 +6038,173 @@ void MainWindow::showComfyWorkflowViewer(const QString &filePath)
     dialog.exec();
 }
 
-void MainWindow::showModelDescriptionDialog()
+QString MainWindow::buildDescriptionDocumentCss() const
 {
-    QString descriptionHtml = currentMeta.description.trimmed();
-    if (descriptionHtml.isEmpty()) {
-        descriptionHtml = ui->textDescription->toHtml().trimmed();
+    const QColor border = AppStyle::color("groupBorder");
+    const QColor panel = AppStyle::color("panelBg");
+    return QStringLiteral(
+        "body { color: %1; line-height: 1.5; }"
+        "p { margin-top: 4px; margin-bottom: 8px; }"
+        "h1, h2, h3, h4 { color: %2; margin-top: 10px; margin-bottom: 6px; }"
+        "a { color: %3; text-decoration: underline; }"
+        "code, pre { background-color: rgba(%4,%5,%6,160); color: %2; padding: 2px 4px; border-radius: 3px; }"
+        "blockquote { margin: 6px 0 6px 8px; padding-left: 8px; border-left: 2px solid rgba(%7,%8,%9,160); color: %1; }"
+        "hr { border: none; border-top: 1px solid rgba(%7,%8,%9,120); margin: 10px 0; }"
+        "table { border-collapse: collapse; margin: 6px 0; }"
+        "th, td { border: 1px solid rgba(%7,%8,%9,120); padding: 4px 8px; }"
+        ".imgAlt { color: %10; font-style: italic; }"
+    ).arg(AppStyle::str("subtleText"),
+          AppStyle::str("primaryText"),
+          AppStyle::str("accentBlue"))
+     .arg(panel.red()).arg(panel.green()).arg(panel.blue())
+     .arg(border.red()).arg(border.green()).arg(border.blue())
+     .arg(AppStyle::str("mutedText"));
+}
+
+void MainWindow::applyDescriptionDocumentCss()
+{
+    if (!ui) return;
+    const QString css = buildDescriptionDocumentCss();
+    if (ui->textModelBody && ui->textModelBody->document()) {
+        ui->textModelBody->document()->setDefaultStyleSheet(css);
+    }
+    if (ui->textDescription && ui->textDescription->document()) {
+        ui->textDescription->document()->setDefaultStyleSheet(css);
+    }
+    if (!currentMeta.filePath.isEmpty()) {
+        const bool wasExpanded = modelBodyExpanded;
+        refreshModelDescriptionsPanel(currentMeta);
+        if (wasExpanded && ui->btnToggleModelBodyExpand->isVisible()) {
+            modelBodyExpanded = true;
+            updateModelBodyHeight();
+        }
+    }
+}
+
+void MainWindow::refreshModelDescriptionsPanel(const ModelMeta &meta)
+{
+    if (!ui || !ui->textModelBody || !ui->textDescription) return;
+
+    const bool hasModelBody = !ModelMetadata::descriptionPlainText(meta.modelDescription).isEmpty();
+    const bool hasVersionNotes = !ModelMetadata::descriptionPlainText(meta.description).isEmpty();
+    const bool hasDistinctVersion = ModelMetadata::hasDistinctVersionDescription(meta.modelDescription, meta.description);
+
+    // 左侧宽栏优先展示模型网页正文；若无网页正文但存在版本/本地简介，则直接回退展示以便宽屏阅读。
+    const QString primaryRaw = hasModelBody ? meta.modelDescription
+                                            : (hasVersionNotes ? meta.description : QString());
+    modelBodyExpanded = false;
+    if (!primaryRaw.isEmpty()) {
+        ui->textModelBody->setHtml(ModelMetadata::sanitizeDescriptionHtmlForDisplay(primaryRaw));
+        ui->btnCopyModelBody->setVisible(true);
+        ui->btnShowModelBodyDetail->setVisible(true);
+    } else {
+        ui->textModelBody->clear();
+        ui->textModelBody->setPlaceholderText(AppText::tr("暂无网页正文 / No model page content."));
+        ui->btnToggleModelBodyExpand->setVisible(false);
+        ui->btnCopyModelBody->setVisible(false);
+        ui->btnShowModelBodyDetail->setVisible(false);
+    }
+    updateModelBodyHeight();
+
+    // 右侧仅在存在独立于网页正文的版本说明时显示，避免左右重复或浪费空白。
+    if (hasDistinctVersion) {
+        ui->descTitleRow->setVisible(true);
+        ui->textDescription->setVisible(true);
+        ui->textDescription->setHtml(ModelMetadata::sanitizeDescriptionHtmlForDisplay(meta.description));
+    } else {
+        ui->textDescription->clear();
+        ui->descTitleRow->setVisible(false);
+        ui->textDescription->setVisible(false);
+    }
+}
+
+void MainWindow::updateModelBodyHeight()
+{
+    if (!ui || !ui->textModelBody) return;
+
+    if (ui->textModelBody->toPlainText().trimmed().isEmpty()) {
+        ui->textModelBody->setMinimumHeight(64);
+        ui->textModelBody->setMaximumHeight(64);
+        ui->btnToggleModelBodyExpand->setVisible(false);
+        return;
     }
 
-    QTextDocument probe;
-    probe.setHtml(descriptionHtml);
-    const QString plainText = probe.toPlainText().trimmed();
+    int availWidth = ui->textModelBody->viewport() ? ui->textModelBody->viewport()->width() : 0;
+    if (availWidth < 200) {
+        availWidth = qMax(420, width() - 620);
+    }
+    QTextDocument *doc = ui->textModelBody->document();
+    doc->setTextWidth(availWidth);
+    const int naturalHeight = static_cast<int>(std::ceil(doc->size().height())) + 24;
+
+    constexpr int kMinContentHeight = 100;
+    constexpr int kCollapsedMaxHeight = 320;
+    constexpr int kExpandThreshold = 360;
+    constexpr int kExpandedMaxHeight = 2200;
+
+    const bool canExpand = naturalHeight > kExpandThreshold;
+    ui->btnToggleModelBodyExpand->setVisible(canExpand);
+    if (!canExpand) {
+        modelBodyExpanded = false;
+    }
+
+    int targetHeight = 0;
+    if (modelBodyExpanded && canExpand) {
+        targetHeight = qBound(kCollapsedMaxHeight, naturalHeight, kExpandedMaxHeight);
+        ui->btnToggleModelBodyExpand->setText(AppText::tr("收起"));
+    } else {
+        targetHeight = qBound(kMinContentHeight, naturalHeight, kCollapsedMaxHeight);
+        ui->btnToggleModelBodyExpand->setText(AppText::tr("展开"));
+    }
+    ui->textModelBody->setMinimumHeight(targetHeight);
+    ui->textModelBody->setMaximumHeight(targetHeight);
+}
+
+void MainWindow::showDescriptionSyncMessage(const QString &message)
+{
+    if (!ui || !ui->textDescription) return;
+    ui->descTitleRow->setVisible(true);
+    ui->textDescription->setVisible(true);
+    ui->textDescription->setPlainText(message);
+}
+
+void MainWindow::onToggleModelBodyExpandClicked()
+{
+    modelBodyExpanded = !modelBodyExpanded;
+    updateModelBodyHeight();
+    fitDetailContentToCurrentPage();
+}
+
+void MainWindow::onCopyModelBodyClicked()
+{
+    if (!ui || !ui->textModelBody) return;
+    const QString plain = ui->textModelBody->toPlainText().trimmed();
+    if (plain.isEmpty()) {
+        ui->statusbar->showMessage(AppText::tr("当前模型没有可复制的网页正文。"), 2000);
+        return;
+    }
+    QGuiApplication::clipboard()->setText(plain);
+    ui->statusbar->showMessage(AppText::tr("已复制网页正文文本。"), 2000);
+}
+
+void MainWindow::showModelDescriptionDialog()
+{
+    QString descriptionHtml = ModelMetadata::combineDescriptionsForViewer(
+        currentMeta.modelDescription,
+        currentMeta.description,
+        AppText::tr("网页正文"),
+        AppText::tr("版本说明"));
+    if (descriptionHtml.isEmpty()) {
+        const QString fallbackBody = ui->textModelBody->toPlainText().trimmed();
+        const QString fallbackDesc = ui->textDescription->toPlainText().trimmed();
+        if (!fallbackBody.isEmpty()) {
+            descriptionHtml = ui->textModelBody->toHtml().trimmed();
+        } else if (!fallbackDesc.isEmpty() && fallbackDesc != "No description.") {
+            descriptionHtml = ui->textDescription->toHtml().trimmed();
+        }
+    }
+
+    const QString plainText = ModelMetadata::descriptionPlainText(descriptionHtml);
     if (plainText.isEmpty() || plainText == "No description.") {
         QMessageBox::information(this, AppText::tr("模型简介"), AppText::tr("当前模型没有可显示的简介。"));
         return;

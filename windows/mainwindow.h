@@ -240,6 +240,7 @@ private:
     LocalMetaEditorContext buildLocalMetaEditorContext(const ModelMeta &meta) const;
     void refreshCurrentDetailCacheStatus();
     void refreshUsageAnalysisWidget();
+    void startUsageAnalysisSnapshot(int token);
     void refreshPromptTemplateModelTriggerRows();
     int countLocalEditedModels() const;
     bool confirmLocalEditOverwrite(QListWidgetItem *item);
@@ -307,6 +308,14 @@ private:
     void onThemeSaved(const QString &themeId);             // 编辑器保存 -> 应用并持久化
     void onThemeDeleteRequested(const QString &themeId);   // 删除用户主题
     void showModelDescriptionDialog();
+    QString buildDescriptionDocumentCss() const;
+    void applyDescriptionDocumentCss();
+    void refreshModelDescriptionsPanel(const ModelMeta &meta);
+    void updateModelBodyHeight();
+    void showDescriptionSyncMessage(const QString &message);
+    void onToggleModelBodyExpandClicked();
+    void onCopyModelBodyClicked();
+    bool modelBodyExpanded = false;
     void beginGalleryBuild(const ModelMeta &meta);
     void buildGalleryBatch();
     void addGalleryThumbButton(const ModelMeta &meta, int index, const QString &modelDir, const QString &baseName);
@@ -427,6 +436,7 @@ private:
     QMultiHash<QString, QTreeWidgetItem*> collectionTreeItemsByPath;
     QTimer *searchDebounceTimer = nullptr;
     int usageAnalysisRefreshToken = 0;
+    QFuture<void> usageAnalysisFuture;
 
     void invalidateIconCacheForPath(const QString &previewPath);
 

@@ -1,8 +1,4 @@
 {
-  "正在加载模型与图库记录：%1 / %2": {
-    "zh_CN": "正在加载模型与图库记录：%1 / %2",
-    "en_US": "Loading model and gallery records: %1 / %2"
-  },
   "\n\nNegative prompt:\n": {
     "zh_CN": "\n\nNegative prompt:\n",
     "en_US": "\n\nNegative prompt:\n"
@@ -531,6 +527,10 @@
     "zh_CN": "模型元数据",
     "en_US": "MODEL METADATA"
   },
+  "MODEL PAGE CONTENT / 网页正文": {
+    "zh_CN": "网页正文",
+    "en_US": "MODEL PAGE CONTENT"
+  },
   "MODEL TAGS / 模型标签": {
     "zh_CN": "模型标签",
     "en_US": "MODEL TAGS"
@@ -862,6 +862,10 @@
   "Usage Count": {
     "zh_CN": "使用次数",
     "en_US": "Usage Count"
+  },
+  "VERSION NOTES / 版本说明": {
+    "zh_CN": "版本说明",
+    "en_US": "VERSION NOTES"
   },
   "Version ": {
     "zh_CN": "Version ",
@@ -2247,6 +2251,10 @@
     "zh_CN": "在弹窗中查看完整简介并复制文本",
     "en_US": "View and copy the full description in a dialog"
   },
+  "在弹窗中查看完整网页正文并复制文本": {
+    "zh_CN": "在弹窗中查看完整网页正文并复制文本",
+    "en_US": "View and copy the full model page content in a dialog"
+  },
   "在文本编辑与标签视图之间切换": {
     "zh_CN": "在文本编辑与标签视图之间切换",
     "en_US": "Switch between text editing and tag view"
@@ -2362,6 +2370,10 @@
   "复制结果": {
     "zh_CN": "复制结果",
     "en_US": "Copy result"
+  },
+  "复制网页正文纯文本": {
+    "zh_CN": "复制网页正文纯文本",
+    "en_US": "Copy plain text of the model page content"
   },
   "复制节点 JSON": {
     "zh_CN": "复制节点 JSON",
@@ -2547,6 +2559,14 @@
     "zh_CN": "尺寸: -",
     "en_US": "Size: -"
   },
+  "展开": {
+    "zh_CN": "展开",
+    "en_US": "Expand"
+  },
+  "展开或收起完整网页正文": {
+    "zh_CN": "展开或收起完整网页正文",
+    "en_US": "Expand or collapse the full model page content"
+  },
   "展开筛选": {
     "zh_CN": "展开筛选",
     "en_US": "Expand filters"
@@ -2658,6 +2678,10 @@
   "已复制收藏提示词。": {
     "zh_CN": "已复制收藏提示词。",
     "en_US": "Favorite prompts copied."
+  },
+  "已复制网页正文文本。": {
+    "zh_CN": "已复制网页正文文本。",
+    "en_US": "Copied model page content."
   },
   "已复制选中的简介文本。": {
     "zh_CN": "已复制选中的简介文本。",
@@ -2783,6 +2807,10 @@
     "zh_CN": "已用收藏替换当前提示词。",
     "en_US": "Current prompts replaced with the favorite."
   },
+  "已移至回收站：%1；跳过或失败：%2。未永久删除任何文件。": {
+    "zh_CN": "已移至回收站：%1；跳过或失败：%2。未永久删除任何文件。",
+    "en_US": "Moved to the Recycle Bin: %1; skipped or failed: %2. No files were permanently deleted."
+  },
   "已解析 %1 个正面 Tag，%2 个负面 Tag。": {
     "zh_CN": "已解析 %1 个正面 Tag，%2 个负面 Tag。",
     "en_US": "Parsed %1 positive and %2 negative tags."
@@ -2899,6 +2927,10 @@
     "zh_CN": "开始检查",
     "en_US": "Run check"
   },
+  "弹窗查看": {
+    "zh_CN": "弹窗查看",
+    "en_US": "Pop Out"
+  },
   "强制更新元数据": {
     "zh_CN": "强制更新元数据",
     "en_US": "Force metadata refresh"
@@ -2974,6 +3006,10 @@
   "当前模型库没有可用模型 Tag": {
     "zh_CN": "当前模型库没有可用模型 Tag",
     "en_US": "No model tags available in the library"
+  },
+  "当前模型没有可复制的网页正文。": {
+    "zh_CN": "当前模型没有可复制的网页正文。",
+    "en_US": "No model page content to copy."
   },
   "当前模型没有可显示的简介。": {
     "zh_CN": "当前模型没有可显示的简介。",
@@ -3395,6 +3431,10 @@
     "zh_CN": "收藏当前正负面提示词后，可在这里复制、替换或删除。",
     "en_US": "Save the current prompts to copy, replace or delete them here later."
   },
+  "收起": {
+    "zh_CN": "收起",
+    "en_US": "Collapse"
+  },
   "收起筛选": {
     "zh_CN": "收起筛选",
     "en_US": "Collapse filters"
@@ -3674,6 +3714,10 @@
   "暂无简介 / No description.": {
     "zh_CN": "暂无简介",
     "en_US": "No description."
+  },
+  "暂无网页正文 / No model page content.": {
+    "zh_CN": "暂无网页正文",
+    "en_US": "No model page content."
   },
   "暗色 / Dark": {
     "zh_CN": "暗色",
@@ -4159,6 +4203,10 @@
     "zh_CN": "正在加载分类视图…",
     "en_US": "Loading category view..."
   },
+  "正在加载模型与图库记录：%1 / %2": {
+    "zh_CN": "正在加载模型与图库记录：%1 / %2",
+    "en_US": "Loading model and gallery records: %1 / %2"
+  },
   "正在加载词表，请稍候...": {
     "zh_CN": "正在加载词表，请稍候...",
     "en_US": "Loading dictionary. Please wait..."
@@ -4611,6 +4659,10 @@
     "zh_CN": "版本更新",
     "en_US": "Version updates"
   },
+  "版本说明": {
+    "zh_CN": "版本说明",
+    "en_US": "Version Notes"
+  },
   "状态": {
     "zh_CN": "状态",
     "en_US": "Status"
@@ -5026,6 +5078,10 @@
   "网络请求设置 / Network & User Agent": {
     "zh_CN": "网络请求设置",
     "en_US": "Network & User Agent"
+  },
+  "网页正文": {
+    "zh_CN": "网页正文",
+    "en_US": "Model Page Content"
   },
   "置信度": {
     "zh_CN": "置信度",

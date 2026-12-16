@@ -20,4 +20,11 @@ ModelMeta parseVersion(const QJsonObject &root, const QString &filePath, const Q
                        const QString &preferredSha256 = {});
 bool readLocalJson(const QString &dirPath, const QString &baseName, ModelMeta &meta);
 QString previewPath(const QString &dirPath, const QString &baseName, int index);
+QString descriptionPlainText(const QString &raw);
+bool hasDistinctVersionDescription(const QString &modelDescription, const QString &versionDescription);
+QString sanitizeDescriptionHtmlForDisplay(const QString &raw);
+QString combineDescriptionsForViewer(const QString &modelDescription,
+                                     const QString &versionDescription,
+                                     const QString &modelSectionTitle,
+                                     const QString &versionSectionTitle);
 }

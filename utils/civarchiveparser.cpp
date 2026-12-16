@@ -180,6 +180,7 @@ QJsonObject civArchiveModelToCivitaiRoot(QJsonObject archiveModel, const QJsonOb
     root.remove("meta");
     if (!root.contains("nsfw") && root.contains("is_nsfw")) root["nsfw"] = root.value("is_nsfw");
     if (!root.contains("nsfwLevel") && root.contains("nsfw_level")) root["nsfwLevel"] = root.value("nsfw_level");
+    if (!root.contains("description") && root.contains("model_description")) root["description"] = root.value("model_description");
 
     QJsonObject creator = root.value("creator").toObject();
     const QString creatorUser = root.value("creator_username").toString(root.value("username").toString()).trimmed();

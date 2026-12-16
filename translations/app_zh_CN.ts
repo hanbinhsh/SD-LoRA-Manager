@@ -2826,6 +2826,10 @@ Hash: ...</source>
       <translation>已添加用户 Tag 筛选: </translation>
     </message>
     <message>
+      <source>已移至回收站：%1；跳过或失败：%2。未永久删除任何文件。</source>
+      <translation>已移至回收站：%1；跳过或失败：%2。未永久删除任何文件。</translation>
+    </message>
+    <message>
       <source>已清理 %1 个孤立附属文件。</source>
       <translation>已清理 %1 个孤立附属文件。</translation>
     </message>
@@ -6155,6 +6159,58 @@ SHA256: %4</translation>
     <message>
       <source>正在加载模型与图库记录：%1 / %2</source>
       <translation>正在加载模型与图库记录：%1 / %2</translation>
+    </message>
+    <message>
+      <source>MODEL PAGE CONTENT / 网页正文</source>
+      <translation>网页正文</translation>
+    </message>
+    <message>
+      <source>VERSION NOTES / 版本说明</source>
+      <translation>版本说明</translation>
+    </message>
+    <message>
+      <source>展开或收起完整网页正文</source>
+      <translation>展开或收起完整网页正文</translation>
+    </message>
+    <message>
+      <source>复制网页正文纯文本</source>
+      <translation>复制网页正文纯文本</translation>
+    </message>
+    <message>
+      <source>在弹窗中查看完整网页正文并复制文本</source>
+      <translation>在弹窗中查看完整网页正文并复制文本</translation>
+    </message>
+    <message>
+      <source>弹窗查看</source>
+      <translation>弹窗查看</translation>
+    </message>
+    <message>
+      <source>暂无网页正文 / No model page content.</source>
+      <translation>暂无网页正文</translation>
+    </message>
+    <message>
+      <source>当前模型没有可复制的网页正文。</source>
+      <translation>当前模型没有可复制的网页正文。</translation>
+    </message>
+    <message>
+      <source>已复制网页正文文本。</source>
+      <translation>已复制网页正文文本。</translation>
+    </message>
+    <message>
+      <source>网页正文</source>
+      <translation>网页正文</translation>
+    </message>
+    <message>
+      <source>版本说明</source>
+      <translation>版本说明</translation>
+    </message>
+    <message>
+      <source>展开</source>
+      <translation>展开</translation>
+    </message>
+    <message>
+      <source>收起</source>
+      <translation>收起</translation>
     </message>
   </context>
 </TS>

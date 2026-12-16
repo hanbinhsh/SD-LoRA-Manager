@@ -55,8 +55,6 @@ def build_release(build_dir: Path, vcvars64: Path) -> None:
 
     qt_bin = DEFAULT_WINDEPLOYQT.parent
     extra_paths = [
-        r"E:\tool\VS2026\VC\Tools\MSVC\14.51.36231\bin\Hostx64\x64",
-        r"C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64",
         r"E:\tool\qt\Tools\QtCreator\bin\jom",
         r"E:\tool\qt\Tools\Ninja",
         str(qt_bin),

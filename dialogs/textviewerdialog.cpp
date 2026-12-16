@@ -1,6 +1,7 @@
 #include "textviewerdialog.h"
 #include "ui_textviewerdialog.h"
 #include "utils/applanguage.h"
+#include "utils/styleconstants.h"
 
 #include <QClipboard>
 #include <QGuiApplication>
@@ -37,6 +38,26 @@ void TextViewerDialog::configureForHtmlDescription(const QString &titleText, con
     ui->textEdit->setAcceptRichText(true);
     ui->textEdit->setLineWrapMode(QTextEdit::WidgetWidth);
     ui->textEdit->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard | Qt::LinksAccessibleByMouse);
+    const QColor border = AppStyle::color("groupBorder");
+    const QColor panel = AppStyle::color("panelBg");
+    ui->textEdit->document()->setDefaultStyleSheet(
+        QStringLiteral(
+            "body { color: %1; line-height: 1.5; }"
+            "p { margin-top: 4px; margin-bottom: 8px; }"
+            "h1, h2, h3, h4 { color: %2; margin-top: 10px; margin-bottom: 6px; }"
+            "a { color: %3; text-decoration: underline; }"
+            "code, pre { background-color: rgba(%4,%5,%6,160); color: %2; padding: 2px 4px; border-radius: 3px; }"
+            "blockquote { margin: 6px 0 6px 8px; padding-left: 8px; border-left: 2px solid rgba(%7,%8,%9,160); color: %1; }"
+            "hr { border: none; border-top: 1px solid rgba(%7,%8,%9,120); margin: 10px 0; }"
+            "table { border-collapse: collapse; margin: 6px 0; }"
+            "th, td { border: 1px solid rgba(%7,%8,%9,120); padding: 4px 8px; }"
+            ".imgAlt { color: %10; font-style: italic; }"
+        ).arg(AppStyle::str("subtleText"),
+              AppStyle::str("primaryText"),
+              AppStyle::str("accentBlue"))
+         .arg(panel.red()).arg(panel.green()).arg(panel.blue())
+         .arg(border.red()).arg(border.green()).arg(border.blue())
+         .arg(AppStyle::str("mutedText")));
     ui->textEdit->setHtml(descriptionHtml);
 
     ui->btnCopySelected->setVisible(true);

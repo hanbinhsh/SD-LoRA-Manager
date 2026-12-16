@@ -7,6 +7,7 @@
 #include <QJsonDocument>
 #include <QRegularExpression>
 #include <QSet>
+#include <QTextDocument>
 #include <QDebug>
 #include <utility>
 
@@ -216,6 +217,7 @@ ModelMeta parseVersion(const QJsonObject &root, const QString &filePath,
 
     // 4. 其他信息 (之前漏掉了 createdAt)
     meta.description = root["description"].toString();
+    meta.modelDescription = root["model"].toObject()["description"].toString();
     meta.baseModel = root["baseModel"].toString();
     meta.type = root["model"].toObject()["type"].toString();
     meta.nsfw = root["model"].toObject()["nsfw"].toBool();
@@ -271,5 +273,153 @@ bool readLocalJson(const QString &dirPath, const QString &baseName, ModelMeta &m
 
     meta = std::move(result);
     return true;
+}
+
+namespace {
+bool looksLikeHtmlMarkup(const QString &text)
+{
+    static const QRegularExpression htmlTagRe(
+        QStringLiteral("<\\s*/?\\s*(?:p|div|br|hr|ul|ol|li|h[1-6]|a|strong|b|em|i|u|s|code|pre|blockquote|table|thead|tbody|tr|td|th|span|img|details|summary)\\b[^>]*>"),
+        QRegularExpression::CaseInsensitiveOption);
+    return htmlTagRe.match(text).hasMatch();
+}
+
+QString normalizePlainForCompare(const QString &raw)
+{
+    QString plain = descriptionPlainText(raw);
+    plain.replace(QRegularExpression(QStringLiteral("\\s+")), QStringLiteral(" "));
+    return plain.trimmed();
+}
+
+QString stripInlineColorStyleDeclarations(const QString &styleBody)
+{
+    const QStringList parts = styleBody.split(QLatin1Char(';'), Qt::SkipEmptyParts);
+    QStringList kept;
+    for (const QString &part : parts) {
+        const qsizetype colon = part.indexOf(QLatin1Char(':'));
+        if (colon <= 0) continue;
+        const QString prop = part.left(colon).trimmed().toLower();
+        if (prop == QLatin1String("color")
+            || prop == QLatin1String("background")
+            || prop == QLatin1String("background-color")) {
+            continue;
+        }
+        kept.append(part.trimmed());
+    }
+    return kept.join(QStringLiteral("; "));
+}
+} // namespace
+
+QString descriptionPlainText(const QString &raw)
+{
+    const QString trimmed = raw.trimmed();
+    if (trimmed.isEmpty()) return {};
+    if (!looksLikeHtmlMarkup(trimmed)) return trimmed;
+    QTextDocument doc;
+    doc.setHtml(trimmed);
+    return doc.toPlainText().trimmed();
+}
+
+bool hasDistinctVersionDescription(const QString &modelDescription, const QString &versionDescription)
+{
+    const QString verNorm = normalizePlainForCompare(versionDescription);
+    if (verNorm.isEmpty()) return false;
+    const QString modelNorm = normalizePlainForCompare(modelDescription);
+    if (modelNorm.isEmpty()) return false;
+    return verNorm != modelNorm;
+}
+
+QString sanitizeDescriptionHtmlForDisplay(const QString &raw)
+{
+    const QString trimmed = raw.trimmed();
+    if (trimmed.isEmpty()) return {};
+
+    if (!looksLikeHtmlMarkup(trimmed)) {
+        QString escaped = trimmed.toHtmlEscaped();
+        escaped.replace(QStringLiteral("\r\n"), QStringLiteral("<br/>"));
+        escaped.replace(QLatin1Char('\n'), QStringLiteral("<br/>"));
+        escaped.replace(QLatin1Char('\r'), QStringLiteral("<br/>"));
+        return QStringLiteral("<p>%1</p>").arg(escaped);
+    }
+
+    QString html = trimmed;
+    static const QRegularExpression scriptStyleRe(
+        QStringLiteral("<\\s*(script|style)\\b[^>]*>.*?<\\s*/\\s*\\1\\s*>"),
+        QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
+    html.remove(scriptStyleRe);
+
+    // 移除 inline color / background 声明，防止网页复制的深色文字在暗色主题下不可见。
+    static const QRegularExpression styleAttrRe(
+        QStringLiteral("\\bstyle\\s*=\\s*([\"'])(.*?)\\1"),
+        QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
+    {
+        QString out;
+        out.reserve(html.size());
+        qsizetype last = 0;
+        auto it = styleAttrRe.globalMatch(html);
+        while (it.hasNext()) {
+            const QRegularExpressionMatch m = it.next();
+            out += html.mid(last, m.capturedStart() - last);
+            const QString cleaned = stripInlineColorStyleDeclarations(m.captured(2));
+            if (!cleaned.isEmpty()) {
+                out += QStringLiteral("style=%1%2%1").arg(m.captured(1), cleaned);
+            }
+            last = m.capturedEnd();
+        }
+        out += html.mid(last);
+        html = std::move(out);
+    }
+
+    // QTextBrowser 无法直接拉取远程图片，移除 <img>（若含可读 alt 文本则保留文字提示），避免出现破图占位块。
+    static const QRegularExpression imgTagRe(
+        QStringLiteral("<\\s*img\\b([^>]*)>"),
+        QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
+    static const QRegularExpression altAttrRe(
+        QStringLiteral("\\balt\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')"),
+        QRegularExpression::CaseInsensitiveOption);
+    {
+        QString out;
+        out.reserve(html.size());
+        qsizetype last = 0;
+        auto it = imgTagRe.globalMatch(html);
+        while (it.hasNext()) {
+            const QRegularExpressionMatch m = it.next();
+            out += html.mid(last, m.capturedStart() - last);
+            const QRegularExpressionMatch altMatch = altAttrRe.match(m.captured(1));
+            const QString alt = altMatch.hasMatch()
+                ? (altMatch.captured(1).isEmpty() ? altMatch.captured(2) : altMatch.captured(1)).trimmed()
+                : QString();
+            if (!alt.isEmpty() && !alt.startsWith(QStringLiteral("http"), Qt::CaseInsensitive)) {
+                out += QStringLiteral("<span class=\"imgAlt\">[%1]</span>").arg(alt.toHtmlEscaped());
+            }
+            last = m.capturedEnd();
+        }
+        out += html.mid(last);
+        html = std::move(out);
+    }
+
+    return html;
+}
+
+QString combineDescriptionsForViewer(const QString &modelDescription,
+                                     const QString &versionDescription,
+                                     const QString &modelSectionTitle,
+                                     const QString &versionSectionTitle)
+{
+    const QString modelHtml = sanitizeDescriptionHtmlForDisplay(modelDescription);
+    const QString versionHtml = sanitizeDescriptionHtmlForDisplay(versionDescription);
+    const bool hasModel = !descriptionPlainText(modelDescription).isEmpty();
+    const bool hasVersion = !descriptionPlainText(versionDescription).isEmpty();
+
+    if (hasModel && hasVersion && hasDistinctVersionDescription(modelDescription, versionDescription)) {
+        return QStringLiteral("<h3>%1</h3>%2<hr/><h3>%3</h3>%4")
+            .arg(modelSectionTitle.toHtmlEscaped(),
+                 modelHtml,
+                 versionSectionTitle.toHtmlEscaped(),
+                 versionHtml);
+    }
+    if (hasModel) return modelHtml;
+    if (hasVersion) return versionHtml;
+    return {};
 }
 }

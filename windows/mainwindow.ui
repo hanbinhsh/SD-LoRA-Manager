@@ -984,6 +984,172 @@
                              </layout>
                             </item>
                             <item>
+                             <widget class="Line" name="line_ModelBody">
+                              <property name="orientation">
+                               <enum>Qt::Orientation::Horizontal</enum>
+                              </property>
+                             </widget>
+                            </item>
+                            <item>
+                             <widget class="QWidget" name="modelBodySection" native="true">
+                              <layout class="QVBoxLayout" name="layoutModelBodySection">
+                               <property name="spacing">
+                                <number>8</number>
+                               </property>
+                               <property name="leftMargin">
+                                <number>0</number>
+                               </property>
+                               <property name="topMargin">
+                                <number>4</number>
+                               </property>
+                               <property name="rightMargin">
+                                <number>0</number>
+                               </property>
+                               <property name="bottomMargin">
+                                <number>0</number>
+                               </property>
+                               <item>
+                                <widget class="QWidget" name="modelBodyHeaderRow" native="true">
+                                 <property name="minimumSize">
+                                  <size>
+                                   <width>0</width>
+                                   <height>34</height>
+                                  </size>
+                                 </property>
+                                 <property name="maximumSize">
+                                  <size>
+                                   <width>16777215</width>
+                                   <height>34</height>
+                                  </size>
+                                 </property>
+                                 <layout class="QHBoxLayout" name="layoutModelBodyHeader">
+                                  <property name="spacing">
+                                   <number>8</number>
+                                  </property>
+                                  <property name="leftMargin">
+                                   <number>0</number>
+                                  </property>
+                                  <property name="topMargin">
+                                   <number>0</number>
+                                  </property>
+                                  <property name="rightMargin">
+                                   <number>0</number>
+                                  </property>
+                                  <property name="bottomMargin">
+                                   <number>0</number>
+                                  </property>
+                                  <item>
+                                   <widget class="QLabel" name="label_ModelBodyTitle">
+                                    <property name="text">
+                                     <string>MODEL PAGE CONTENT / 网页正文</string>
+                                    </property>
+                                    <property name="class" stdset="0">
+                                     <string>sectionTitle</string>
+                                    </property>
+                                   </widget>
+                                  </item>
+                                  <item>
+                                   <spacer name="horizontalSpacerModelBody">
+                                    <property name="orientation">
+                                     <enum>Qt::Orientation::Horizontal</enum>
+                                    </property>
+                                    <property name="sizeHint" stdset="0">
+                                     <size>
+                                      <width>40</width>
+                                      <height>20</height>
+                                     </size>
+                                    </property>
+                                   </spacer>
+                                  </item>
+                                  <item>
+                                   <widget class="QPushButton" name="btnToggleModelBodyExpand">
+                                    <property name="minimumSize">
+                                     <size>
+                                      <width>58</width>
+                                      <height>24</height>
+                                     </size>
+                                    </property>
+                                    <property name="maximumSize">
+                                     <size>
+                                      <width>88</width>
+                                      <height>24</height>
+                                     </size>
+                                    </property>
+                                    <property name="toolTip">
+                                     <string>展开或收起完整网页正文</string>
+                                    </property>
+                                    <property name="text">
+                                     <string>展开</string>
+                                    </property>
+                                   </widget>
+                                  </item>
+                                  <item>
+                                   <widget class="QPushButton" name="btnCopyModelBody">
+                                    <property name="minimumSize">
+                                     <size>
+                                      <width>58</width>
+                                      <height>24</height>
+                                     </size>
+                                    </property>
+                                    <property name="maximumSize">
+                                     <size>
+                                      <width>88</width>
+                                      <height>24</height>
+                                     </size>
+                                    </property>
+                                    <property name="toolTip">
+                                     <string>复制网页正文纯文本</string>
+                                    </property>
+                                    <property name="text">
+                                     <string>复制</string>
+                                    </property>
+                                   </widget>
+                                  </item>
+                                  <item>
+                                   <widget class="QPushButton" name="btnShowModelBodyDetail">
+                                    <property name="minimumSize">
+                                     <size>
+                                      <width>70</width>
+                                      <height>24</height>
+                                     </size>
+                                    </property>
+                                    <property name="maximumSize">
+                                     <size>
+                                      <width>110</width>
+                                      <height>24</height>
+                                     </size>
+                                    </property>
+                                    <property name="toolTip">
+                                     <string>在弹窗中查看完整网页正文并复制文本</string>
+                                    </property>
+                                    <property name="text">
+                                     <string>弹窗查看</string>
+                                    </property>
+                                   </widget>
+                                  </item>
+                                 </layout>
+                                </widget>
+                               </item>
+                               <item>
+                                <widget class="QTextBrowser" name="textModelBody">
+                                 <property name="minimumSize">
+                                  <size>
+                                   <width>0</width>
+                                   <height>64</height>
+                                  </size>
+                                 </property>
+                                 <property name="openExternalLinks">
+                                  <bool>true</bool>
+                                 </property>
+                                 <property name="placeholderText">
+                                  <string>暂无网页正文 / No model page content.</string>
+                                 </property>
+                                </widget>
+                               </item>
+                              </layout>
+                             </widget>
+                            </item>
+                            <item>
                              <spacer name="verticalSpacer_2">
                               <property name="orientation">
                                <enum>Qt::Orientation::Vertical</enum>
@@ -1159,7 +1325,7 @@
                                  <item>
                                   <widget class="QLabel" name="label_DescTitle">
                                    <property name="text">
-                                    <string>ABOUT / 简介</string>
+                                    <string>VERSION NOTES / 版本说明</string>
                                    </property>
                                    <property name="class" stdset="0">
                                     <string>sectionTitle</string>
@@ -1217,6 +1383,9 @@
                                   <width>16777215</width>
                                   <height>170</height>
                                  </size>
+                                </property>
+                                <property name="openExternalLinks">
+                                 <bool>true</bool>
                                 </property>
                                 <property name="placeholderText">
                                  <string>No description.</string>

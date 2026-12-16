@@ -2054,7 +2054,15 @@ LlmPromptWidget::LoraMetadataInfo LlmPromptWidget::readLoraMetadata(const QStrin
         }
 
         QString desc = root["description"].toString().trimmed();
-        if (!desc.isEmpty()) info.description = desc;
+        if (desc.isEmpty()) {
+            desc = root["model"].toObject()["description"].toString().trimmed();
+        }
+        if (!desc.isEmpty()) {
+            QTextDocument descDoc;
+            descDoc.setHtml(desc);
+            const QString plainDesc = descDoc.toPlainText().trimmed();
+            info.description = plainDesc.isEmpty() ? desc : plainDesc;
+        }
 
         QJsonArray trainedWords = root["trainedWords"].toArray();
         for (const QJsonValue &value : trainedWords) {

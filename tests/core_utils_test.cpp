@@ -100,13 +100,36 @@ void testMetadata(const QTemporaryDir &dir)
     check(QJsonDocument(version).toJson() == original, "display decoding never mutates raw metadata");
 
     QJsonObject model{{"id", 7}, {"name", "Example"}, {"unknownModelField", QJsonArray{1, 2}},
+                      {"description", "<p style=\"color: #000; font-weight: bold;\">Outfit A: <code>school uniform</code></p><img src=\"https://example.com/a.png\" alt=\"Preview\"/><script>alert(1)</script>"},
                       {"modelVersions", QJsonArray{version}}};
+    QJsonObject versionWithNotes = version;
+    versionWithNotes["description"] = "<p>Version v1 changelog</p>";
     const auto merged = ModelMetadata::mergeCivitaiModelIntoVersion(version, model);
     for (auto it = version.begin(); it != version.end(); ++it) {
         if (it.key() != "model") check(merged.value(it.key()) == it.value(), "version fields preserved on merge");
     }
     for (auto it = model.begin(); it != model.end(); ++it)
         check(merged.value("model").toObject().value(it.key()) == it.value(), "complete model fields preserved");
+
+    const auto mergedWithNotes = ModelMetadata::mergeCivitaiModelIntoVersion(versionWithNotes, model);
+    const ModelMeta parsedRich = ModelMetadata::parseVersion(mergedWithNotes, dir.filePath("example.safetensors"), "example");
+    check(parsedRich.modelDescription.contains("Outfit A") && parsedRich.description.contains("Version v1"),
+          "parseVersion keeps both model webpage body and version notes");
+    check(ModelMetadata::hasDistinctVersionDescription(parsedRich.modelDescription, parsedRich.description),
+          "distinct version notes detected");
+    check(!ModelMetadata::hasDistinctVersionDescription(parsedRich.modelDescription, parsedRich.modelDescription),
+          "identical model and version descriptions deduplicated");
+    const QString safeHtml = ModelMetadata::sanitizeDescriptionHtmlForDisplay(parsedRich.modelDescription);
+    check(!safeHtml.contains("<script", Qt::CaseInsensitive) && !safeHtml.contains("color:", Qt::CaseInsensitive)
+          && !safeHtml.contains("<img", Qt::CaseInsensitive) && safeHtml.contains("[Preview]")
+          && safeHtml.contains("font-weight: bold"),
+          "sanitizeDescriptionHtmlForDisplay strips scripts, inline colors, and remote img tags cleanly");
+    const QString plainHtml = ModelMetadata::sanitizeDescriptionHtmlForDisplay("line 1\nline 2");
+    check(plainHtml == "<p>line 1<br/>line 2</p>", "plain text descriptions preserve line breaks");
+    const QString combinedHtml = ModelMetadata::combineDescriptionsForViewer(
+        parsedRich.modelDescription, parsedRich.description, "Page Body", "Version Notes");
+    check(combinedHtml.contains("<h3>Page Body</h3>") && combinedHtml.contains("<h3>Version Notes</h3>"),
+          "combined viewer HTML contains both distinct sections");
 
     const QString path = dir.filePath("example.json");
     writeFile(path, original);

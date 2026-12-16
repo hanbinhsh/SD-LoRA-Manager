@@ -2826,6 +2826,10 @@ Open Settings to configure one?
       <translation>Added user tag filter: </translation>
     </message>
     <message>
+      <source>已移至回收站：%1；跳过或失败：%2。未永久删除任何文件。</source>
+      <translation>Moved to the Recycle Bin: %1; skipped or failed: %2. No files were permanently deleted.</translation>
+    </message>
+    <message>
       <source>已清理 %1 个孤立附属文件。</source>
       <translation>Cleaned %1 orphaned sidecar file(s).</translation>
     </message>
@@ -6861,6 +6865,58 @@ Permanently delete the %1 selected file(s)?
     <message>
       <source>正在加载模型与图库记录：%1 / %2</source>
       <translation>Loading model and gallery records: %1 / %2</translation>
+    </message>
+    <message>
+      <source>MODEL PAGE CONTENT / 网页正文</source>
+      <translation>MODEL PAGE CONTENT</translation>
+    </message>
+    <message>
+      <source>VERSION NOTES / 版本说明</source>
+      <translation>VERSION NOTES</translation>
+    </message>
+    <message>
+      <source>展开或收起完整网页正文</source>
+      <translation>Expand or collapse the full model page content</translation>
+    </message>
+    <message>
+      <source>复制网页正文纯文本</source>
+      <translation>Copy plain text of the model page content</translation>
+    </message>
+    <message>
+      <source>在弹窗中查看完整网页正文并复制文本</source>
+      <translation>View and copy the full model page content in a dialog</translation>
+    </message>
+    <message>
+      <source>弹窗查看</source>
+      <translation>Pop Out</translation>
+    </message>
+    <message>
+      <source>暂无网页正文 / No model page content.</source>
+      <translation>No model page content.</translation>
+    </message>
+    <message>
+      <source>当前模型没有可复制的网页正文。</source>
+      <translation>No model page content to copy.</translation>
+    </message>
+    <message>
+      <source>已复制网页正文文本。</source>
+      <translation>Copied model page content.</translation>
+    </message>
+    <message>
+      <source>网页正文</source>
+      <translation>Model Page Content</translation>
+    </message>
+    <message>
+      <source>版本说明</source>
+      <translation>Version Notes</translation>
+    </message>
+    <message>
+      <source>展开</source>
+      <translation>Expand</translation>
+    </message>
+    <message>
+      <source>收起</source>
+      <translation>Collapse</translation>
     </message>
   </context>
 </TS>
